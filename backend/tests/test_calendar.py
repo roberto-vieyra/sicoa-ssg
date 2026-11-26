@@ -26,10 +26,10 @@ def test_business_days(start, count, expected):
         ("CANCELADO", True, "2026-11-02", "GRIS_INFORMATIVO", None),
         ("ATENDIDO", True, "2026-11-02", "AZUL_ATENDIDO", None),
         ("CONOCIMIENTO", False, None, "GRIS_INFORMATIVO", None),
-        ("PENDIENTE", True, None, "AMBAR_POR_VENCER", None),
+        ("PENDIENTE", True, None, "PENDIENTE_SIN_PLAZO", None),
         ("PENDIENTE", True, "2026-11-09", "ROJO_VENCIDO", -1),
-        ("PENDIENTE", True, "2026-11-10", "AMBAR_POR_VENCER", 0),
-        ("EN_SEGUIMIENTO", True, "2026-11-12", "AMBAR_POR_VENCER", 2),
+        ("PENDIENTE", True, "2026-11-10", "AMBAR_CRITICO_48H", 0),
+        ("EN_SEGUIMIENTO", True, "2026-11-12", "AMBAR_CRITICO_48H", 2),
         ("PENDIENTE", True, "2026-11-13", "VERDE_EN_TIEMPO", 3),
     ],
 )

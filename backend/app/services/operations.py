@@ -1,24 +1,25 @@
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select, update
+from sqlalchemy.orm import object_session
 
+from backend.app.core.security import check_scope
 from backend.app.db.models import Counter, Oficio, utcnow
 from backend.app.schemas import OficioCreate
+from backend.app.services.alerts import document_flags
 from backend.app.services.audit import log, snapshot
-from backend.app.services.calendar import semaphore
+from backend.app.services.calendar import PLAZOS, semaphore
+from backend.app.services.calendar_service import BusinessCalendar, add_business_days, load_calendar
+from backend.app.services.risk import FIELDS, classify_risk
 
 
-def serialize(record, reference):
+def serialize(record, reference, calendar=None):
     result = snapshot(record)
     if isinstance(record, Oficio):
-        result["semaforo"] = semaphore(record, reference)
-        result["documento_entrada_disponible"] = bool(
-            record.documento_entrada_ruta and record.documento_entrada_ruta.startswith("uploads/")
-        )
-        result["acuse_respuesta_disponible"] = bool(
-            record.acuse_respuesta_ruta and record.acuse_respuesta_ruta.startswith("uploads/")
-        )
-        # La API pública no expone rutas del equipo de origen.
+        db = object_session(record)
+        calendar = calendar or (load_calendar(db) if db is not None else BusinessCalendar())
+        result["semaforo"] = semaphore(record, reference, calendar)
+        result.update(document_flags(record))
         result.pop("documento_entrada_ruta", None)
         result.pop("acuse_respuesta_ruta", None)
     return result
@@ -78,16 +79,21 @@ def create_oficio(session, data: OficioCreate, actor):
         .values(value=Counter.value + 1)
         .returning(Counter.value)
     )
-    record = Oficio(
-        **data.model_dump(), folio_ssg=f"SSG{number:03d}", consecutivo_anual=consecutive
-    )
+    values = data.model_dump()
+    if not data.riesgo_manual:
+        values["nivel_riesgo"] = classify_risk(values)
+    if data.plazo_tipo in PLAZOS:
+        values["fecha_limite_respuesta"] = add_business_days(
+            data.fecha_recepcion, PLAZOS[data.plazo_tipo], load_calendar(session).holidays
+        )
+    record = Oficio(**values, folio_ssg=f"SSG{number:03d}", consecutivo_anual=consecutive)
     session.add(record)
     session.flush()
     log(session, actor, record, "CREACION")
     return record
 
 
-def validate_patch(record, changes):
+def validate_patch(record, changes, calendar=BusinessCalendar()):
     # Los documentos históricos pueden carecer de fechas. Un cierre no las inventa.
     rule_fields = {
         "fecha_recepcion",
@@ -97,7 +103,15 @@ def validate_patch(record, changes):
         "fecha_limite_respuesta",
         "plazo_dias_habiles",
     }
-    if rule_fields.intersection(changes):
+    # Un plazo asignado en la guardia corre desde el día del seguimiento.
+    # Una edición posterior de datos generales conserva esa fecha acordada.
+    if record.plazo_tipo in PLAZOS and all(
+        changes.get(key, getattr(record, key)) == getattr(record, key)
+        for key in ("plazo_tipo", "fecha_recepcion", "requiere_respuesta", "naturaleza")
+    ):
+        changes.pop("fecha_limite_respuesta", None)
+        changes.pop("plazo_dias_habiles", None)
+    if any(getattr(record, key) != changes[key] for key in rule_fields.intersection(changes)):
         merged = {key: getattr(record, key) for key in OficioCreate.model_fields}
         merged.update(changes)
         if (
@@ -122,6 +136,14 @@ def validate_patch(record, changes):
             if key == "estatus_atencion" and historical_attended:
                 continue
             changes[key] = getattr(validated, key)
+        if validated.plazo_tipo in PLAZOS:
+            changes["fecha_limite_respuesta"] = add_business_days(
+                validated.fecha_recepcion, PLAZOS[validated.plazo_tipo], calendar.holidays
+            )
+    if set(changes).intersection((*FIELDS, "nivel_riesgo", "riesgo_manual")) and not changes.get(
+        "riesgo_manual", record.riesgo_manual
+    ):
+        changes["nivel_riesgo"] = classify_risk(record, **changes)
     nullable = {
         "plazo_dias_habiles",
         "fecha_limite_respuesta",
@@ -142,6 +164,14 @@ def validate_patch(record, changes):
     ):
         raise HTTPException(422, "Debe indicar la fecha de atención.")
     return changes
+
+
+def get_record(db, record_id, user):
+    record = db.get(Oficio, record_id)
+    if not record:
+        raise HTTPException(404, "Oficio no encontrado.")
+    check_scope(user, record)
+    return record
 
 
 def scoped_query(user):

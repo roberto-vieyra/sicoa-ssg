@@ -1,9 +1,11 @@
 """DDL aditivo: no DROP, no reemplazo de tablas ni reinterpretación silenciosa de datos."""
 
-from sqlalchemy import Index, UniqueConstraint, inspect
+from sqlalchemy import Index, UniqueConstraint, inspect, select, update
 from sqlalchemy.schema import CreateColumn
 
-from backend.app.db.models import Base
+from backend.app.db.models import Base, DiaInhabil, Oficio, SystemSetting
+from backend.app.services.calendar_service import federal_days
+from backend.app.services.risk import FIELDS, classify_risk
 
 
 def migrate(engine) -> list[str]:
@@ -57,4 +59,37 @@ def migrate(engine) -> list[str]:
                         finally:
                             table.indexes.discard(index)
                         changes.append(f"indice:{name}")
+        settings = SystemSetting.__table__
+        if not conn.scalar(select(settings.c.key).where(settings.c.key == "dias_rezago_sin_plazo")):
+            conn.execute(settings.insert().values(key="dias_rezago_sin_plazo", value="10"))
+        for year in (2026, 2027):
+            key = f"calendario_inicial_{year}"
+            if not conn.scalar(select(settings.c.key).where(settings.c.key == key)):
+                days = DiaInhabil.__table__
+                existing_days = set(conn.scalars(select(days.c.fecha)))
+                for day, label in federal_days(year).items():
+                    if day not in existing_days:
+                        conn.execute(days.insert().values(fecha=day, descripcion=label))
+                conn.execute(settings.insert().values(key=key, value="1"))
+        table = Oficio.__table__
+        if not conn.scalar(select(settings.c.key).where(settings.c.key == "backfill_riesgo_v2")):
+            fields = [table.c[name] for name in FIELDS]
+            rows = (
+                conn.execute(
+                    select(table.c.id, table.c.nivel_riesgo, *fields).where(
+                        table.c.riesgo_manual.is_(False)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for row in rows:
+                risk = classify_risk(row)
+                if row["nivel_riesgo"] != risk:
+                    conn.execute(
+                        update(table)
+                        .where(table.c.id == row["id"])
+                        .values(nivel_riesgo=risk, updated_at=table.c.updated_at)
+                    )
+            conn.execute(settings.insert().values(key="backfill_riesgo_v2", value="1"))
     return changes

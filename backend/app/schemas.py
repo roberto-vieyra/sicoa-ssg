@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.app.services.calendar import PLAZOS, add_business_days
 
+Risk = Literal["CRITICO", "ALTO", "ESTANDAR"]
 AreaKey = Literal["SSG", "GAI", "GSA", "DRM", "SA"]
 Status = Literal["PENDIENTE", "EN_SEGUIMIENTO", "ATENDIDO", "CONOCIMIENTO", "CANCELADO"]
 Term = Literal[
@@ -33,6 +34,8 @@ class CopyRecipient(InputModel):
 
 
 class OficioCreate(InputModel):
+    nivel_riesgo: Risk = "ESTANDAR"
+    riesgo_manual: bool = False
     anio: int = Field(default=2026, ge=2000, le=2100)
     numero_oficio: str = Field(min_length=1, max_length=250)
     fecha_oficio: date
@@ -83,6 +86,8 @@ class OficioCreate(InputModel):
 
 
 class OficioPatch(InputModel):
+    nivel_riesgo: Risk | None = None
+    riesgo_manual: bool | None = None
     version: int = Field(ge=1)
     numero_oficio: str | None = Field(default=None, min_length=1, max_length=250)
     fecha_oficio: date | None = None

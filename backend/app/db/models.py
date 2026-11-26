@@ -54,8 +54,32 @@ class Counter(Base):
     value: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
+class DiaInhabil(Base):
+    __tablename__ = "dias_inhabiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fecha: Mapped[date] = mapped_column(Date, unique=True, index=True)
+    descripcion: Mapped[str] = mapped_column(String(160))
+    activo: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(255))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
 class Oficio(Base):
     __tablename__ = "oficios"
+    nivel_riesgo: Mapped[str] = mapped_column(
+        String(16), default="ESTANDAR", server_default="ESTANDAR"
+    )
+    riesgo_manual: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    alerta_pospuesta_hasta: Mapped[date | None] = mapped_column(Date)
+    alerta_pospuesta_motivo: Mapped[str | None] = mapped_column(String(240))
+    ultimo_recordatorio_at: Mapped[datetime | None] = mapped_column(DateTime)
+    recordatorios_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     id: Mapped[int] = mapped_column(primary_key=True)
     anio: Mapped[int] = mapped_column(Integer, default=2026, server_default="2026")
     folio_ssg: Mapped[str] = mapped_column(String(20), unique=True, index=True)

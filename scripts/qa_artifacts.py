@@ -14,6 +14,7 @@ from backend.app.core.config import ROOT, Settings
 from backend.app.db.models import Oficio
 from backend.app.db.session import make_engine, session_factory
 from backend.app.main import bootstrap, create_app
+from backend.app.services.calendar_service import load_calendar
 from backend.app.services.excel_sync import export_excel
 from backend.app.services.pdf_generator import acuse_entrega_pdf, alertas_pdf, volante_pdf
 
@@ -50,10 +51,13 @@ def main():
             with sessions() as db:
                 records = list(db.scalars(select(Oficio).order_by(Oficio.id)))
                 reference = settings.today()
-                (out / "volante.pdf").write_bytes(volante_pdf(records[-1], reference))
-                (out / "alertas.pdf").write_bytes(alertas_pdf(records, reference))
+                calendar = load_calendar(db)
+                (out / "volante.pdf").write_bytes(volante_pdf(records[-1], reference, calendar))
+                (out / "alertas.pdf").write_bytes(alertas_pdf(records, reference, calendar))
                 (out / "entrega.pdf").write_bytes(acuse_entrega_pdf(records, reference))
-                (out / "correspondencia.xlsx").write_bytes(export_excel(records, reference))
+                (out / "correspondencia.xlsx").write_bytes(
+                    export_excel(records, reference, calendar)
+                )
                 print(f"{len(records)} oficios procesados. Evidencias en {out}")
         finally:
             engine.dispose()

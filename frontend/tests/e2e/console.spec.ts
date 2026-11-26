@@ -1,93 +1,147 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { readFileSync } from "node:fs";
 
-test("flujo real: acceso, 962 filas, captura, acuse, accesibilidad y descargas", async ({
+async function checkAccess(page: Page) {
+  // La aplicación corre en la pestaña examinada. El visor nativo pertenece al navegador.
+  const audit = new AxeBuilder({ page }).setLegacyMode(true);
+  if (await page.locator('iframe[title="Previsualización PDF"]').count()) {
+    audit.options({ iframes: false });
+  }
+  const violations = (await audit.analyze()).violations;
+  expect(
+    violations.map((v) => ({
+      rule: v.id,
+      nodes: v.nodes.map((n) => ({
+        target: n.target,
+        issue: n.failureSummary,
+      })),
+    })),
+  ).toEqual([]);
+}
+async function dropPdf(zone: Locator, bytes: number[], name: string) {
+  await zone.evaluate(
+    (element, data) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File([new Uint8Array(data.bytes)], data.name, {
+          type: "application/pdf",
+        }),
+      );
+      element.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: transfer,
+        }),
+      );
+    },
+    { bytes, name },
+  );
+}
+
+test("bandeja, visor, guardia y atención sobre la importación real", async ({
   page,
-}, testInfo) => {
-  const externalRequests: string[] = [];
-  page.on("request", (request) => {
-    if (
-      /^https?:/.test(request.url()) &&
-      new URL(request.url()).hostname !==
-        new URL(testInfo.project.use.baseURL!).hostname
-    )
-      externalRequests.push(request.url());
-  });
+}, info) => {
+  const mobile = info.project.name === "mobile";
+  const external: string[] = [];
+  const downloads: string[] = [];
   const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("download", (d) => downloads.push(d.suggestedFilename()));
+  page.on("request", (r) => {
+    if (
+      /^https?:/.test(r.url()) &&
+      new URL(r.url()).hostname !== new URL(info.project.use.baseURL!).hostname
+    )
+      external.push(r.url());
+  });
   await page.goto("/");
-  await page.evaluate(() => document.fonts.ready);
   await expect(
     page.getByRole("heading", { name: "Bienvenido a SICOA-SSG" }),
   ).toBeVisible();
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-  await page.getByLabel("Usuario", { exact: true }).fill("admin");
+  await checkAccess(page);
+  await page
+    .getByRole("textbox", { name: "Usuario", exact: true })
+    .fill("admin");
   await page.getByLabel("Contraseña", { exact: true }).fill("SicoaSSG2026!");
   await page.getByRole("button", { name: "Iniciar sesión" }).click();
   await expect(
-    page.getByRole("heading", { name: "Control de correspondencia" }),
+    page.getByRole("heading", { name: "Bandeja de correspondencia" }),
   ).toBeVisible();
+  const inbox = page.getByRole("table", { name: "Correspondencia" });
   await expect(
-    page.getByRole("button", { name: "SSG962", exact: true }),
+    inbox.getByRole("button", { name: "SSG962", exact: true }),
   ).toBeVisible();
-  const initialCount = Number(
-    await page.locator(".kpi > strong").first().innerText(),
-  );
-  expect(initialCount).toBeGreaterThanOrEqual(962);
-  await expect(page.getByRole("table")).toContainText("DG-0366-26");
   await page.evaluate(() => document.fonts.ready);
-  const geometry = await page.evaluate(() => ({
-    width: document.documentElement.clientWidth,
-    scrollWidth: document.documentElement.scrollWidth,
-    height: document.documentElement.clientHeight,
-    scrollHeight: document.documentElement.scrollHeight,
-    secureContext: window.isSecureContext,
-  }));
-  await testInfo.attach("geometry.json", {
+  const geometry = await page.evaluate(() => {
+    const root = document.documentElement;
+    const area = document
+      .querySelector(".inbox-scroll")!
+      .getBoundingClientRect();
+    const header = document
+      .querySelector(".mail-table thead")!
+      .getBoundingClientRect();
+    const rows = Array.from(
+      document.querySelectorAll(".mail-table tbody tr"),
+      (r) => r.getBoundingClientRect(),
+    );
+    return {
+      width: root.clientWidth,
+      scrollWidth: root.scrollWidth,
+      height: root.clientHeight,
+      scrollHeight: root.scrollHeight,
+      visible: rows.filter(
+        (r) =>
+          r.top >= Math.max(header.bottom, area.top) - 1 &&
+          r.bottom <= area.bottom + 1,
+      ).length,
+      secure: window.isSecureContext,
+    };
+  });
+  await info.attach("geometria", {
     body: JSON.stringify(geometry),
     contentType: "application/json",
   });
-  if (process.env.E2E_LAN_IP && !process.env.E2E_LAN_IP.startsWith("127."))
-    expect(geometry.secureContext).toBe(false);
+  console.log(info.project.name, JSON.stringify(geometry));
   expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.width);
-  if (testInfo.project.name === "desktop")
-    expect(geometry.scrollHeight).toBeLessThanOrEqual(geometry.height);
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-  await page.screenshot({
-    path: testInfo.outputPath("consola.png"),
-    fullPage: true,
-  });
-
-  if (testInfo.project.name === "mobile") {
-    await page.getByRole("button", { name: "Abrir menú de operación" }).click();
-    await page
-      .getByRole("dialog", { name: "Menú de operación" })
-      .getByRole("button", { name: "Directorio" })
-      .click();
-    const directory = page.getByRole("dialog", { name: /Directorio/i });
-    await expect(directory).toBeVisible();
-    await directory.getByRole("button", { name: "Cerrar ventana" }).click();
+  expect(geometry.scrollHeight).toBeLessThanOrEqual(geometry.height);
+  if (!mobile) expect(geometry.visible).toBeGreaterThanOrEqual(9);
+  if (process.env.E2E_LAN_IP && !process.env.E2E_LAN_IP.startsWith("127."))
+    expect(geometry.secure).toBe(false);
+  await checkAccess(page);
+  await page.screenshot({ path: info.outputPath("bandeja.png") });
+  if (!mobile) {
+    await page.getByRole("button", { name: "Contraer barra lateral" }).click();
+    await page.reload();
+    await expect(
+      page.getByRole("button", { name: "Expandir barra lateral" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Expandir barra lateral" }).click();
   }
+
+  const search = page.getByRole("searchbox", {
+    name: "Buscar correspondencia",
+  });
+  await page.keyboard.press("Control+k");
+  await expect(search).toBeFocused();
+  await search.fill("Reynes");
+  await expect(inbox.locator("mark").first()).toContainText(/REYNÉS/i);
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
   await page.getByRole("button", { name: "Nuevo oficio", exact: true }).click();
-  const form = page.getByRole("dialog", { name: "Nuevo oficio" });
-  await expect(form).toBeVisible();
+  const form = page.getByRole("dialog", { name: "Nuevo oficio", exact: true });
   const folio = (
     await form.locator(".capture-banner strong").innerText()
   ).trim();
-  expect(folio).toMatch(/^SSG\d{3,4}$/);
-  if (initialCount === 962) expect(folio).toBe("SSG963");
-  await form
-    .getByLabel("Número de oficio", { exact: true })
-    .fill(`PRUEBA-E2E-${testInfo.project.name}/2026`);
-  await form.getByRole("button", { name: "3d", exact: true }).click();
-  await expect(form).toContainText("EN TIEMPO");
-  await form
-    .getByRole("button", { name: "+ Agregar co-destinatario", exact: true })
-    .click();
+  const analyst = "QA-" + info.project.name;
+  const number = "OIC/FASE2-" + info.project.name;
+  await form.getByLabel("Número de oficio", { exact: true }).fill(number);
+  await expect(form.locator(".risk-control strong")).toContainText("CRÍTICO");
+  await form.getByRole("button", { name: "+ Agregar co-destinatario" }).click();
   await form
     .getByLabel("Co-destinatario 1", { exact: true })
-    .fill("DESTINATARIO DE PRUEBA LAN");
+    .fill("DESTINATARIO DE PRUEBA");
   await form
     .getByLabel("Firmante", { exact: true })
     .fill("ARQ. MARTHA MARGARITA REYNÉS NOGUERA");
@@ -96,70 +150,150 @@ test("flujo real: acceso, 962 filas, captura, acuse, accesibilidad y descargas",
   );
   await form
     .getByLabel("Asunto", { exact: true })
-    .fill(`Verificación de captura por excepción ${testInfo.project.name}`);
+    .fill("Verificación de pólizas y seguimiento documental");
   await form.getByLabel("Área responsable").selectOption("GAI");
-  await form.getByLabel("Responsable / analista").fill("PATY GAI");
-  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-  await form.screenshot({ path: testInfo.outputPath("captura.png") });
+  await form.getByLabel("Responsable / analista").fill(analyst);
+  await checkAccess(page);
   await form
     .getByRole("button", { name: "Registrar oficio", exact: true })
     .click();
-  await expect(form).not.toBeVisible();
-  await page.getByRole("button", { name: folio, exact: true }).click();
-  const original = page.waitForEvent("download");
-  await page
-    .getByRole("button", { name: "Volante de turno", exact: true })
-    .click();
-  const sample = testInfo.outputPath("documento-de-prueba.pdf");
-  await (await original).saveAs(sample);
-  await page
-    .getByRole("button", {
-      name: "Registrar atención / Subir acuse",
-      exact: true,
-    })
-    .click();
-  const attention = page.getByRole("dialog", {
-    name: "Registrar atención / Subir acuse",
+  const dossier = page.getByRole("dialog", {
+    name: "Expediente " + folio,
+    exact: true,
   });
-  await attention
+  await expect(dossier).toBeVisible();
+  const close = () =>
+    dossier.getByRole("button", { name: "Cerrar ventana" }).click();
+  const viewDoc = async () => {
+    if (mobile)
+      await dossier
+        .getByRole("button", { name: "Documento", exact: true })
+        .click();
+  };
+  const viewData = async () => {
+    if (mobile)
+      await dossier.getByRole("button", { name: "Datos", exact: true }).click();
+  };
+  await dossier
+    .getByRole("button", { name: "Asignar plazo", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Asignar plazo", exact: true })
+    .getByRole("button", { name: "24h", exact: true })
+    .click();
+  await expect(dossier.locator(".record-flags")).toContainText("48H");
+  await viewDoc();
+  await expect(
+    dossier.getByText("Subir oficio de entrada", { exact: true }),
+  ).toBeVisible();
+  await dossier
+    .getByRole("button", { name: "Volante de turno (PDF)", exact: true })
+    .click();
+  const frame = dossier.locator('iframe[title="Previsualización PDF"]');
+  await expect(frame).toHaveAttribute("src", /^blob:/);
+  expect(await page.evaluate(() => navigator.pdfViewerEnabled)).toBe(true);
+  const bytes = await frame.evaluate(async (el) =>
+    Array.from(
+      new Uint8Array(
+        await (await fetch((el as HTMLIFrameElement).src)).arrayBuffer(),
+      ),
+    ),
+  );
+  expect(String.fromCharCode(...bytes.slice(0, 5))).toBe("%PDF-");
+  await dossier
+    .getByRole("button", { name: "Oficio de entrada", exact: true })
+    .click();
+  await dropPdf(dossier.locator(".file-drop"), bytes, "entrada-qa.pdf");
+  await expect(frame).toHaveAttribute("src", /^blob:/);
+  await expect(dossier.locator(".pdf-filename")).toContainText(
+    "entrada-qa.pdf",
+  );
+  await checkAccess(page);
+  await page.screenshot({ path: info.outputPath("expediente.png") });
+  await close();
+
+  await page.getByRole("button", { name: /Guardia del día,/ }).click();
+  const guard = page.getByRole("dialog", {
+    name: "Guardia del día",
+    exact: true,
+  });
+  await guard
+    .getByRole("combobox", { name: "Área", exact: true })
+    .selectOption("GAI");
+  await guard.getByLabel("Analista", { exact: true }).fill(analyst);
+  const card = guard.locator("article").filter({ hasText: folio });
+  await expect(card).toHaveCount(1);
+  await guard.getByRole("button", { name: "Copiar recordatorio" }).click();
+  await expect(guard.getByRole("status")).toContainText(
+    "Seguimiento registrado",
+  );
+  await expect(card).toContainText("Último seguimiento");
+  await checkAccess(page);
+  await page.screenshot({ path: info.outputPath("guardia.png") });
+  await card.getByRole("button", { name: "Posponer 24h" }).click();
+  const snooze = page.getByRole("dialog", { name: "Posponer alerta" });
+  await snooze
+    .getByLabel("Motivo de la posposición")
+    .fill("En espera de respuesta del área.");
+  await snooze.getByRole("button", { name: "Posponer 24h" }).click();
+  await expect(snooze).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  await guard.getByRole("button", { name: /Rezago silencioso/ }).click();
+  await guard.getByRole("button", { name: /Brecha documental/ }).click();
+  await guard.getByRole("button", { name: "Cerrar ventana" }).click();
+  await inbox.getByRole("button", { name: folio, exact: true }).click();
+  await viewData();
+  await dossier
+    .getByRole("button", { name: "Atención y acuse", exact: true })
+    .click();
+  await dossier
     .getByLabel("Nota de atención")
-    .fill("Prueba E2E completada con acuse de recepción.");
-  await attention
-    .getByLabel("Número de oficio de respuesta")
-    .fill("SSG/RESPUESTA/2026");
-  await attention.getByLabel("Acuse de respuesta · PDF").setInputFiles(sample);
-  await attention
+    .fill("Respuesta entregada en el recorrido LAN.");
+  await dossier
+    .getByLabel("Oficio de respuesta", { exact: true })
+    .fill("RESP/QA");
+  await dropPdf(
+    dossier.locator(".case-data .file-drop"),
+    bytes,
+    "acuse-qa.pdf",
+  );
+  await dossier
     .getByRole("button", { name: "Guardar atención y acuse" })
     .click();
-  await expect(attention).not.toBeVisible();
-  await expect(page.locator(".inspector .badge")).toHaveText("ATENDIDO");
-  await expect(page.locator(".inspector .version")).toHaveText("V2");
-  const downloadPromise = page.waitForEvent("download");
-  await page
-    .getByRole("button", { name: "Volante de turno", exact: true })
+  await expect(dossier.locator(".record-flags")).toContainText("ATENDIDO");
+  await viewDoc();
+  await dossier
+    .getByRole("button", { name: "Acuse de respuesta", exact: true })
     .click();
-  const pdf = await downloadPromise;
-  await pdf.saveAs(testInfo.outputPath("volante.pdf"));
-  expect(
-    readFileSync(testInfo.outputPath("volante.pdf")).subarray(0, 5).toString(),
-  ).toBe("%PDF-");
-  if (testInfo.project.name === "mobile")
-    await page.getByRole("button", { name: "Cerrar inspector" }).click();
-  await page
-    .getByRole("checkbox", { name: `Marcar ${folio} para entrega` })
+  await expect(frame).toHaveAttribute("src", /^blob:/);
+  await expect(dossier.locator(".pdf-filename")).toContainText("acuse-qa.pdf");
+  await close();
+  await inbox
+    .getByRole("checkbox", { name: "Marcar " + folio + " para entrega" })
     .check();
-  await page.getByRole("button", { name: /^Entrega\s*\(1\)$/ }).click();
-  for (const [name, filename] of [
-    ["Semáforo ejecutivo y alertas", "alertas.pdf"],
-    ["Hoja de entrega física", "entrega.pdf"],
+  await page.getByRole("button", { name: "Entrega (1)", exact: true }).click();
+  const reports = page.getByRole("dialog", { name: "Reportes y entrega" });
+  for (const [name, endpoint] of [
+    ["Semáforo ejecutivo y alertas", "alertas-pdf"],
+    ["Hoja de entrega física", "acuse-entrega-pdf"],
   ]) {
-    const pending = page.waitForEvent("download");
-    await page.getByRole("button", { name: new RegExp(name) }).click();
-    await (await pending).saveAs(testInfo.outputPath(filename));
-    expect(
-      readFileSync(testInfo.outputPath(filename)).subarray(0, 5).toString(),
-    ).toBe("%PDF-");
+    const ready = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/reportes/" + endpoint, { timeout: 45_000 });
+    await reports
+      .getByRole("button", { name: "Previsualizar PDF · " + name })
+      .click();
+    const response = await ready;
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-disposition"]).toMatch(/^inline;/);
+    await expect(reports.locator("iframe")).toHaveAttribute("src", /^blob:/, { timeout: 15_000 });
   }
-  expect(externalRequests).toEqual([]);
+  expect(downloads).toEqual([]);
+  const pending = page.waitForEvent("download");
+  await reports
+    .getByRole("button", { name: "Descargar · Hoja de entrega física" })
+    .click();
+  const output = info.outputPath("entrega.pdf");
+  await (await pending).saveAs(output);
+  expect(readFileSync(output).subarray(0, 5).toString()).toBe("%PDF-");
+  expect(external).toEqual([]);
   expect(errors).toEqual([]);
 });

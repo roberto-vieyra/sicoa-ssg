@@ -18,7 +18,7 @@ def log(session, actor, entity, action, before=None, after=None):
         AuditLog(
             actor_username=actor,
             entity_type=entity.__tablename__,
-            entity_id=str(entity.id),
+            entity_id=str(getattr(entity, "id", getattr(entity, "key", ""))),
             action=action,
             before_json=before,
             after_json=after if after is not None else snapshot(entity),

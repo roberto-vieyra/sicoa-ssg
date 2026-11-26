@@ -3,12 +3,14 @@ import { api, errorMessage, ApiError } from "../api";
 import type { Config, Oficio, Person, Semaphore } from "../types";
 import {
   addBusinessDays,
+  classifyRisk,
   normalized,
   personForNumber,
   semaphore,
   termDays,
 } from "../model/operations.mjs";
 import { safeRandomUUID } from "../utils/uuid";
+import { FileDrop, PdfView } from "./Documents";
 import { Badge } from "./Badge";
 import { Modal } from "./Modal";
 
@@ -37,6 +39,11 @@ export function OficioForm({
   onClose: () => void;
   onSaved: (record: Oficio) => void;
 }) {
+  const [file, setFile] = useState<File>();
+  const [manual, setManual] = useState(record?.riesgo_manual || false);
+  const [manualRisk, setManualRisk] = useState(
+    record?.nivel_riesgo || "ESTANDAR",
+  );
   const [form, setForm] = useState({
     numero_oficio: record?.numero_oficio || "",
     fecha_oficio: record?.fecha_oficio || config.today,
@@ -68,21 +75,32 @@ export function OficioForm({
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
     setForm((previous) => ({ ...previous, [key]: value }));
   const days = termDays[form.plazo_tipo as keyof typeof termDays];
+  const preserveDeadline =
+    record &&
+    record.plazo_tipo === form.plazo_tipo &&
+    record.fecha_recepcion === form.fecha_recepcion &&
+    record.requiere_respuesta === form.requiere_respuesta;
   const deadline =
     form.requiere_respuesta && form.fecha_recepcion
       ? days
-        ? addBusinessDays(form.fecha_recepcion, days)
+        ? preserveDeadline
+          ? record.fecha_limite_respuesta
+          : addBusinessDays(form.fecha_recepcion, days, config.inhabiles || [])
         : form.plazo_tipo === "FECHA_FIJA"
           ? form.fecha_limite_respuesta
           : null
       : null;
+  const risk = manual ? manualRisk : classifyRisk(form);
   const live = semaphore(
     {
       ...form,
+      nivel_riesgo: risk,
       fecha_limite_respuesta: deadline,
       estatus_atencion: form.requiere_respuesta ? "PENDIENTE" : "CONOCIMIENTO",
     },
     config.today,
+    config.inhabiles || [],
+    config.dias_rezago_sin_plazo || 10,
   ) as Semaphore;
   function personChange(kind: "firmante" | "dirigido", value: string) {
     const person = people.find(
@@ -113,6 +131,8 @@ export function OficioForm({
     setError("");
     const payload = {
       ...form,
+      nivel_riesgo: risk,
+      riesgo_manual: manual,
       fecha_limite_respuesta: deadline,
       copias_dirigido_json: copies.map(({ nombre, cargo }) => ({
         nombre,
@@ -121,18 +141,24 @@ export function OficioForm({
       ...(record
         ? { version: record.version }
         : {
-            anio: 2026,
+            anio: Number(form.fecha_recepcion.slice(0, 4)),
             estatus_atencion: form.requiere_respuesta
               ? "PENDIENTE"
               : "CONOCIMIENTO",
           }),
     };
     try {
+      let body: string | FormData = JSON.stringify(payload);
+      let path = record ? "/oficios/" + record.id : "/oficios";
+      if (file && !record) {
+        const multipart = new FormData();
+        multipart.set("datos", body);
+        multipart.set("file", file);
+        body = multipart;
+        path = "/oficios/con-documento";
+      }
       onSaved(
-        await api<Oficio>(record ? `/oficios/${record.id}` : "/oficios", {
-          method: record ? "PATCH" : "POST",
-          body: JSON.stringify(payload),
-        }),
+        await api<Oficio>(path, { method: record ? "PATCH" : "POST", body }),
       );
     } catch (err) {
       setError(errorMessage(err));
@@ -176,7 +202,45 @@ export function OficioForm({
               )}
             </div>
           )}
-          <div className="section-label">01 / RECEPCIÓN</div>
+          <div className="risk-control">
+            <strong>
+              Riesgo {manual ? "manual" : "detectado"}{" "}
+              <span className={"risk-tag " + risk}>
+                {risk === "CRITICO"
+                  ? "CRÍTICO"
+                  : risk === "ALTO"
+                    ? "ALTO"
+                    : "ESTÁNDAR"}
+              </span>
+            </strong>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={manual}
+                onChange={(e) => {
+                  setManualRisk(risk);
+                  setManual(e.target.checked);
+                }}
+              />
+              Fijar riesgo manual
+            </label>
+            {manual && (
+              <label>
+                Nivel de riesgo
+                <select
+                  value={manualRisk}
+                  onChange={(e) =>
+                    setManualRisk(e.target.value as typeof manualRisk)
+                  }
+                >
+                  <option value="ESTANDAR">Estándar</option>
+                  <option value="ALTO">Alto</option>
+                  <option value="CRITICO">Crítico</option>
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="section-label">Recepción</div>
           <div className="form-grid">
             <label className="span-2">
               Número de oficio
@@ -306,10 +370,10 @@ export function OficioForm({
             </span>
           </div>
           <p className="field-help">
-            Cómputo de lunes a viernes. 24h equivale a un día hábil, según el
-            criterio operativo.
+            24h equivale a un día hábil. El cálculo excluye fines de semana y
+            días inhábiles del calendario.
           </p>
-          <div className="section-label">02 / ORIGEN Y DESTINATARIO</div>
+          <div className="section-label">Origen y destinatario</div>
           <datalist id="people-list">
             {people.map((p) => (
               <option key={p.id} value={p.nombre_mostrar}>
@@ -405,7 +469,7 @@ export function OficioForm({
           >
             + Agregar co-destinatario
           </button>
-          <div className="section-label">03 / ASUNTO Y TURNO</div>
+          <div className="section-label">Asunto y turno</div>
           <label>
             Asunto
             <textarea
@@ -454,6 +518,33 @@ export function OficioForm({
               onChange={(e) => set("observaciones_fisicas", e.target.value)}
             />
           </label>
+          {!record && (
+            <section className="capture-document">
+              <h3>PDF de entrada</h3>
+              {file ? (
+                <>
+                  <PdfView
+                    key={file.name + file.lastModified}
+                    file={file}
+                    name={file.name}
+                  />
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => setFile(undefined)}
+                  >
+                    Quitar archivo
+                  </button>
+                </>
+              ) : (
+                <FileDrop
+                  label="Adjuntar PDF de entrada (opcional)"
+                  compact
+                  onFile={setFile}
+                />
+              )}
+            </section>
+          )}
         </div>
         <div className="modal-foot">
           <button type="button" className="button secondary" onClick={onClose}>

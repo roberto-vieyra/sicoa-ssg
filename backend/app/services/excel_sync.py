@@ -15,13 +15,18 @@ from sqlalchemy import select, update
 from backend.app.db.models import Counter, ImportBatch, Oficio
 from backend.app.services.audit import log
 from backend.app.services.calendar import PLAZOS, add_business_days, semaphore
+from backend.app.services.calendar_service import BusinessCalendar, load_calendar
 from backend.app.services.directory import canonical_name, normalize, populate_directory
+from backend.app.services.risk import classify_risk
 
 SHEET = "CORRESPONDENCIA 2026"
 SHIFTED = {"SSG209", "SSG559", "SSG560", "SSG561", "SSG566", "SSG583"}
 COLORS = {
     "ROJO_VENCIDO": "FCE8E6",
-    "AMBAR_POR_VENCER": "FFF0CD",
+    "AMBAR_CRITICO_48H": "FFF0CD",
+    "SIN_PLAZO_CRITICO": "F2E0ED",
+    "REZAGO_SIN_PLAZO": "ECE6F0",
+    "PENDIENTE_SIN_PLAZO": "E7EBEF",
     "VERDE_EN_TIEMPO": "DEF2E8",
     "AZUL_ATENDIDO": "DFEDFA",
     "GRIS_INFORMATIVO": "E7EBEF",
@@ -85,7 +90,7 @@ def assigned_area(value):
     return present[0] if len(present) == 1 else "SSG"
 
 
-def parse_workbook(content: bytes):
+def parse_workbook(content: bytes, calendar=BusinessCalendar()):
     try:
         with ZipFile(BytesIO(content)) as archive:
             if sum(item.file_size for item in archive.infolist()) > 100 * 1024 * 1024:
@@ -153,7 +158,7 @@ def parse_workbook(content: bytes):
                     raise ValueError(f"Plazo inválido en {folio}.")
                 term = next((key for key, value in PLAZOS.items() if value == days), "FECHA_FIJA")
             if days and reception and not deadline:
-                deadline = add_business_days(reception, days)
+                deadline = add_business_days(reception, days, calendar.holidays)
             if deadline and values[5] and parse_date(values[5]):
                 term = "FECHA_FIJA"  # La fecha explícita tiene prioridad sobre notas.
             requires = not is_copy or bool(days or deadline)
@@ -199,6 +204,7 @@ def parse_workbook(content: bytes):
                 "acuse_respuesta_nombre": file_name(answer_link),
                 "acuse_respuesta_ruta": f"legacy:{answer_link}" if answer_link else None,
             }
+            record["nivel_riesgo"] = classify_risk(record)
             records.append(record)
         return records, {
             "filas_validas": len(records),
@@ -215,7 +221,7 @@ def import_excel(session, content: bytes, actor="sistema", source_name="Base.xls
     previous = session.scalar(select(ImportBatch).where(ImportBatch.sha256 == digest))
     if previous:
         return {**previous.summary, "importados": 0, "ya_importado": True}
-    records, summary = parse_workbook(content)
+    records, summary = parse_workbook(content, load_calendar(session))
     existing = set(session.scalars(select(Oficio.folio_ssg)))
     imported, duplicates = 0, []
     new_records = []
@@ -255,7 +261,7 @@ def import_excel(session, content: bytes, actor="sistema", source_name="Base.xls
     return summary
 
 
-def export_excel(records, reference: date) -> bytes:
+def export_excel(records, reference: date, calendar=BusinessCalendar()) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = SHEET
@@ -264,7 +270,7 @@ def export_excel(records, reference: date) -> bytes:
     sheet.freeze_panes = "D3"
     sheet.sheet_view.showGridLines = False
     for row_number, item in enumerate(records, 3):
-        status = semaphore(item, reference)
+        status = semaphore(item, reference, calendar)
         sheet.append(
             [
                 item.anio,

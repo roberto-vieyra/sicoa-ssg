@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([switch]$ForceSqlite, [string]$LanIp = '127.0.0.1')
+param([switch]$ForceSqlite, [string]$LanIp = '127.0.0.1', [ValidateRange(1,65535)][int]$Port = 5173)
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $pythonExe = Join-Path $repoRoot '.venv\Scripts\python.exe'
@@ -43,8 +43,8 @@ try {
         $raw = $corsMatch.Groups[1].Value.Trim().Trim("'")
         if ($raw.StartsWith('[')) { $origins = @($raw | ConvertFrom-Json) } else { $origins = @($raw.Split(',') | ForEach-Object { $_.Trim() }) }
     }
-    $origins = @($origins + @("http://${LanIp}:5173", 'http://127.0.0.1:5173') | Where-Object { $_ } | Select-Object -Unique)
-    $corsJson = ConvertTo-Json -InputObject $origins -Compress
+    $origins = @(@("http://${LanIp}:$Port", "http://127.0.0.1:$Port", "http://localhost:$Port") + $origins | Where-Object { $_ } | Select-Object -Unique)
+    $corsJson = ConvertTo-Json -InputObject ([string[]]$origins) -Compress
     $envText = Set-EnvValue $envText 'CORS_ORIGINS' $corsJson
     [IO.File]::WriteAllText($envPath, $envText, $encoding)
     $frontText = if (Test-Path -LiteralPath $frontendEnv) { [IO.File]::ReadAllText($frontendEnv) } else { '' }
@@ -64,5 +64,5 @@ try {
         if ($null -ne $oldCors) { $env:CORS_ORIGINS = $oldCors }
     }
     Write-Output "Sincronización completada. Respaldo: $backupPath"
-    Write-Output "Acceso LAN: http://${LanIp}:5173"
+    Write-Output "Acceso LAN: http://${LanIp}:$Port"
 } finally { Pop-Location }

@@ -50,7 +50,8 @@ export async function api<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  return (await response(path, options)).json();
+  const result = await response(path, options);
+  return result.status === 204 ? (undefined as T) : result.json();
 }
 export async function login(username: string, password: string) {
   const data = await api<{ access_token: string; user: User }>("/auth/login", {
@@ -60,6 +61,10 @@ export async function login(username: string, password: string) {
   token = data.access_token;
   sessionStorage.setItem("sicoa-token", token);
   return data.user;
+}
+export async function fetchPdf(path: string, signal?: AbortSignal) {
+  const result = await response(path, { signal });
+  return result.blob();
 }
 export async function download(path: string, name: string) {
   const result = await response(path);

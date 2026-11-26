@@ -1,4 +1,14 @@
 const paths: Record<string, string> = {
+  bell: "M5 17h14l-2-3V9a5 5 0 0 0-10 0v5l-2 3z M10 20a2 2 0 0 0 4 0",
+  panel: "M3 4h18v16H3z M9 4v16 M12 9l3 3-3 3",
+  menu: "M3 6h18 M3 12h18 M3 18h18",
+  settings:
+    "M3 6h9m5 0h4 M3 12h2m5 0h11 M3 18h11m5 0h2 M12 4h5v4h-5z M5 10h5v4H5z M14 16h5v4h-5z",
+  upload: "M12 16V3 M7 8l5-5 5 5 M4 15v6h16v-6",
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  copy: "M8 8h12v13H8z M4 16V3h12",
+  calendar: "M3 5h18v16H3z M7 2v6 M17 2v6 M3 10h18",
+  filter: "M3 4h18l-7 8v7l-4 2v-9z",
   inbox: "M4 4h16v16H4z M4 13h5l2 3h2l2-3h5",
   search: "M20 20l-5-5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0",
   plus: "M12 5v14 M5 12h14",

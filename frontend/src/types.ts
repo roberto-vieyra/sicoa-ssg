@@ -2,7 +2,10 @@ export type StatusCode =
   | "GRIS_INFORMATIVO"
   | "AZUL_ATENDIDO"
   | "ROJO_VENCIDO"
-  | "AMBAR_POR_VENCER"
+  | "AMBAR_CRITICO_48H"
+  | "SIN_PLAZO_CRITICO"
+  | "REZAGO_SIN_PLAZO"
+  | "PENDIENTE_SIN_PLAZO"
   | "VERDE_EN_TIEMPO";
 export type Semaphore = {
   codigo: StatusCode;
@@ -36,13 +39,24 @@ export type Area = {
   titular_nombre: string;
   analistas_sugeridos_json: string[];
 };
+export type Risk = "ESTANDAR" | "ALTO" | "CRITICO";
 export type Config = {
+  inhabiles?: string[];
+  dias_rezago_sin_plazo?: number;
   today: string;
   timezone: string;
   business_calendar: string;
   areas: Area[];
 };
 export type Oficio = {
+  nivel_riesgo: Risk;
+  riesgo_manual: boolean;
+  alerta_pospuesta_hasta: string | null;
+  alerta_pospuesta_motivo: string | null;
+  ultimo_recordatorio_at: string | null;
+  recordatorios_count: number;
+  falta_pdf_entrada: boolean;
+  falta_acuse_respuesta: boolean;
   id: number;
   anio: number;
   folio_ssg: string;
@@ -79,21 +93,61 @@ export type Oficio = {
   updated_at: string;
   semaforo: Semaphore;
 };
-export type Summary = {
+export type AlertCard = Pick<
+  Oficio,
+  | "id"
+  | "folio_ssg"
+  | "numero_oficio"
+  | "area_asignada"
+  | "responsables_detalle"
+  | "asunto"
+  | "semaforo"
+  | "nivel_riesgo"
+  | "version"
+  | "fecha_recepcion"
+  | "fecha_limite_respuesta"
+  | "ultimo_recordatorio_at"
+  | "recordatorios_count"
+  | "alerta_pospuesta_hasta"
+  | "falta_pdf_entrada"
+  | "falta_acuse_respuesta"
+  | "documento_entrada_disponible"
+  | "acuse_respuesta_disponible"
+>;
+export type AlertCounts = {
   total: number;
   vencidos: number;
-  por_vencer: number;
-  en_tiempo: number;
+  criticos_48h: number;
+  sin_plazo_critico: number;
+  rezago_silencioso: number;
   atendidos: number;
   informativos: number;
-  fecha_referencia: string;
-  gerencias: {
-    area: string;
-    total: number;
-    atendidos: number;
-    cumplimiento: number;
-  }[];
+  total_urgentes_campana: number;
+  brecha_documental_entrada: number;
+  brecha_documental_acuse: number;
 };
+export type Turn = {
+  evento_id: number;
+  id: number;
+  folio_ssg: string;
+  numero_oficio: string;
+  area: string;
+  timestamp: string;
+};
+export type AlertSummary = AlertCounts & {
+  fecha_referencia: string;
+  agrupado_por_area: Record<string, AlertCounts>;
+  alertas_activas: AlertCard[];
+  brechas: AlertCard[];
+  ultimo_turno_urgente: Turn | null;
+};
+export type Holiday = {
+  id: number;
+  fecha: string;
+  descripcion: string;
+  activo: boolean;
+};
+export type DocKind = "entrada" | "acuse" | "volante";
 export type Audit = {
   id: number;
   actor_username: string;

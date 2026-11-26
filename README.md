@@ -4,14 +4,14 @@ Control de Oficios, Turnos y Alertas para la Subdirección de Servicios Generale
 
 ## Inicio en Windows
 
-Requisitos: Python 3.12 y Node.js **22.13 o posterior de la rama 22**. Ejecutar desde la raíz del repositorio:
+La instalación requiere Python 3.12 y Node.js **22.13 o posterior**, incluida la rama 24. Desde la raíz del repositorio ejecute
 
 ```powershell
-.\scripts\setup.ps1 -LanIp 192.168.1.73
-.\scripts\run_lan.ps1 -LanIp 192.168.1.73
+.\scripts\setup.ps1 -LanIp 192.168.1.73 -Port 5175
+.\scripts\run_lan.ps1 -LanIp 192.168.1.73 -Port 5175
 ```
 
-Sustituya la IP por la del equipo servidor. Abra `http://<IP_LAN>:5173` en los equipos de la misma red. Un solo proceso Uvicorn sirve la consola compilada por Vite y la API en el puerto 5173. Node 22 se utiliza para compilar y validar el frontend. La regla de entrada del firewall para 5173 debe estar autorizada por la institución. Los scripts no cambian el firewall ni desactivan TLS.
+Sustituya la IP por la del servidor. Con esos comandos, abra `http://<IP_LAN>:5175` en cualquier equipo de la misma red. Uvicorn sirve la consola y la API en un solo puerto. Si omite `-Port`, se usa 5173. La institución debe autorizar la regla de entrada del firewall para el puerto elegido.
 
 Para preparar el traslado en la laptop personal, ejecute desde la raíz:
 
@@ -20,11 +20,11 @@ Para preparar el traslado en la laptop personal, ejecute desde la raíz:
 git archive --format=zip -o ..\sicoa-ssg-codigo.zip HEAD
 ```
 
-En la laptop institucional con Python 3.12 y Node 22, extraiga el ZIP en una carpeta nueva y copie dentro la carpeta `vendor`. Para una primera instalación con el histórico, coloque `Base.xlsx` en `data`. Desde esa carpeta ejecute:
+En la laptop institucional con Python 3.12 y Node.js 22.13 o posterior, extraiga el ZIP en una carpeta nueva y copie dentro la carpeta `vendor`. Para una primera instalación con el histórico, coloque `Base.xlsx` en `data`. Desde esa carpeta ejecute:
 
 ```powershell
-.\scripts\setup.ps1 -Offline -LanIp 192.168.1.73
-.\scripts\run_lan.ps1 -LanIp 192.168.1.73
+.\scripts\setup.ps1 -Offline -LanIp 192.168.1.73 -Port 5175
+.\scripts\run_lan.ps1 -LanIp 192.168.1.73 -Port 5175
 ```
 
 Las dependencias quedan fijadas en `requirements-lock.txt` y `frontend/package-lock.json`. Las fuentes Noto Sans y JetBrains Mono se incluyen en la compilación desde paquetes locales; no hay peticiones a Google Fonts, CDN, imágenes o servicios remotos durante la operación. El emblema SSG es un diseño local generado con Pillow, no una reproducción de un escudo nacional ni de un sello oficial de terceros.
@@ -50,7 +50,7 @@ Contraseñas almacenadas con Argon2; JWT firmado con HS256, emisor, audiencia y 
 Coloque el archivo original como `data/Base.xlsx` o `Base.xlsx` en la raíz. Se importa al arrancar **solo cuando la tabla de oficios está vacía**. También puede usar Importar en la bandeja o `POST /api/oficios/import-excel` con autorización. Se procesa la hoja `CORRESPONDENCIA 2026`, encabezados en la segunda fila.
 
 ```powershell
-.\scripts\post_pull_sync.ps1 -ForceSqlite -LanIp 192.168.1.73
+.\scripts\post_pull_sync.ps1 -ForceSqlite -LanIp 192.168.1.73 -Port 5175
 ```
 
 El script conserva variables ajenas a su configuración, respalda `.env`, `frontend/.env.local` y `data/sicoa_ssg.db` en una carpeta con fecha dentro de `data/backups/`. SQLite se respalda con su API de backup, incluyendo datos confirmados del WAL; no se copia una base abierta a ciegas. CORS agrega las IP indicadas y localhost sin borrar orígenes previos. Sin `-ForceSqlite`, conserva la URL de base de datos existente.
@@ -62,7 +62,7 @@ Decisiones de importación:
 - Se omiten las cuatro filas prenumeradas vacías SSG963–SSG966. La secuencia se inicializa con el máximo folio **válido**, de modo que la siguiente alta es SSG963.
 - Las seis filas SSG209, SSG559, SSG560, SSG561, SSG566 y SSG583 conservan el texto desplazado como co-destinatario y cargo. No se interpreta como fecha.
 - 24 HR se computa como un día hábil. El plazo de 7 días se representa como `FECHA_FIJA` con `plazo_dias_habiles=7`. Una fecha límite explícita tiene prioridad sobre una nota.
-- Días hábiles significa lunes a viernes. No se ha supuesto un calendario de feriados. La fecha de referencia proviene de `America/Mexico_City`.
+- El calendario usa lunes a viernes y excluye los días inhábiles activos. La fecha de referencia se toma en `America/Mexico_City`. La migración conserva los vencimientos históricos ya guardados.
 - Los turnos con varias áreas se conservan completos en `responsables_detalle` y quedan bajo coordinación SSG, hasta que Oficialía asigne el área principal.
 - Los hipervínculos originales se conservan como referencias históricas; no se descargan ni se sirven rutas arbitrarias del equipo. La interfaz indica que el documento falta hasta que se carga el PDF.
 - No se inventa fecha de atención para los nueve oficios históricos marcados como respondidos. La atención histórica y su referencia se conservan.
@@ -70,6 +70,18 @@ Decisiones de importación:
 - El folio SSG es globalmente único, conforme al esquema solicitado. `consecutivo_anual` se lleva por año; el folio global no se reinicia al cambiar de ejercicio.
 
 El reporte de cada importación queda en `import_batches` y es consultable en `/api/oficios/importaciones`. Cada alta importada se registra en auditoría dentro de la misma transacción.
+
+## Bandeja y seguimiento
+
+Use **Ctrl+K** para buscar por folio, número, asunto, persona u observaciones. La búsqueda admite texto sin acentos y se combina con área, riesgo, situación documental, naturaleza y fechas de recepción. Seleccione una fila para abrir su expediente. En escritorio puede leer el PDF mientras registra la respuesta y el acuse. En móvil use **Datos** y **Documento**. La carga admite un PDF de hasta 20 MB, también durante el alta.
+
+La campana reúne oficios vencidos, plazos de hasta dos días hábiles y oficios críticos que requieren definir plazo. Los contadores por categoría incluyen las alertas pospuestas. La campana las vuelve a contar en su fecha de reactivación. La guardia muestra por separado el rezago sin plazo y las brechas de PDF. La bandeja consulta el resumen cada 60 segundos mientras la pestaña está visible. Un nuevo turno crítico o de 24 horas hacia el área de la cuenta abre un aviso con acceso al expediente.
+
+El riesgo se calcula con el número de oficio, el firmante, su cargo y el asunto. OIC, UJ, DCI, Contraloría, el órgano interno de control, SHCP, Secretaría de Hacienda y Director General determinan riesgo crítico. Auditoría, urgente, 24 HR, requerimiento, seguros, litigio, INSUS y SEDENA indican riesgo alto. El resto se clasifica como estándar. La ficha identifica si el operador fijó el riesgo manualmente.
+
+En **Guardia del día**, filtre por área o analista para copiar un recordatorio de vencidos y próximos vencimientos. Generarlo registra fecha, contador y evento de auditoría en una transacción. Auditor obtiene una vista de lectura. El operador elige el medio de envío. Si el navegador restringe el portapapeles, la consola conserva el texto para selección manual.
+
+En **Configuración**, Administración puede modificar los inhábiles y el umbral de rezago, inicialmente 10 días hábiles. La instalación siembra siete fechas recurrentes en 2026 y siete en 2027. Las modificaciones posteriores se conservan al reiniciar. Los plazos de captura se cuentan desde la recepción y los asignados en la guardia se cuentan desde el día de la asignación. [Días de descanso obligatorio, PROFEDET](https://www.gob.mx/profedet/articulos/sabes-cuales-son-los-dias-de-descanso-obligatorio-para-este-2026?idiom=es)
 
 ## Concurrencia y persistencia
 
@@ -97,7 +109,7 @@ Los tres generadores verifican exactamente una página con MediaBox y CropBox Ca
 | Semáforo ejecutivo | `/api/reportes/alertas-pdf` | 792 × 612 pt |
 | Hoja de entrega | `/api/reportes/acuse-entrega-pdf?ids=1,2,3` | 792 × 612 pt |
 
-El ejecutivo prioriza 12 pendientes y muestra el número omitido y KPIs por área. La hoja de entrega admite lotes de 10; seleccione los expedientes con las casillas de la bandeja. Para lotes sucesivos la API admite `offset`. Textos que exceden el espacio se identifican con `[...]`; el expediente completo permanece en la aplicación y Excel.
+El ejecutivo muestra hasta 12 pendientes. Ordena primero vencidos, críticos sin plazo y vencimientos a dos días hábiles. Cada fila incluye la banda de riesgo y el reporte indica cuántos expedientes quedaron fuera. El visor usa una copia temporal en memoria obtenida con la sesión autenticada. Los PDF se abren en línea por defecto y admiten `?disposition=attachment` para descarga. La hoja de entrega admite lotes de 10; seleccione los expedientes con las casillas de la bandeja. Para lotes sucesivos la API admite `offset`. Textos que exceden el espacio se identifican con `[...]`; el expediente completo permanece en la aplicación y Excel.
 
 La exportación Excel conserva la estructura institucional, tipos fecha, congelación de encabezados, filtro y colores del semáforo al momento del corte. Es un reporte de consulta; el respaldo de la base es la copia íntegra de co-destinatarios, versiones, auditoría, archivos y estados operativos.
 
@@ -136,6 +148,14 @@ Las 39 pruebas del backend pasaron tanto en SQLite como con un servidor PostgreS
 En Windows con Node 22.21.1 pasaron las siete pruebas de Vitest y las tres del modelo. La instalación con `setup.ps1 -Offline` utilizó los 43 paquetes de Python y la caché npm de `vendor`. La compilación y las verificaciones de TypeScript y ESLint terminaron sin advertencias.
 
 Chromium probó el alta, el acuse y las descargas con una conexión HTTP de la LAN. En escritorio, tanto el viewport como el documento midieron 1440 × 900 px. En móvil, ambos midieron 390 px de ancho. Axe completó las comprobaciones de acceso, bandeja y captura en los dos tamaños. Los tres PDF descargados en cada recorrido tenían exactamente una página Carta.
+
+### Resultado de la Fase 2
+
+El 26 de noviembre de 2026, la migración conservó los valores de las siete tablas de Fase 1. Se compararon los 962 oficios, sus versiones y fechas, los 963 movimientos de bitácora, el directorio, las áreas, los usuarios, los contadores y el registro de importación. El siguiente folio fue `SSG963`. La clasificación resultó en 331 oficios de riesgo crítico, 20 de riesgo alto y 611 de riesgo estándar.
+
+Pasaron 44 pruebas en SQLite y las mismas 44 en PostgreSQL 18.6. En la interfaz pasaron 17 pruebas de Vitest, cuatro del modelo y los recorridos de Chromium sobre HTTP en la LAN. La bandeja mostró nueve filas completas en 1440 × 900 y ocho en 390 × 844, con ancho y alto del documento iguales a los del viewport. Las comprobaciones de accesibilidad abarcaron el acceso, la bandeja, la captura, los controles del visor y la guardia.
+
+Se verificó el arranque en 5175 mientras otro servicio de prueba seguía respondiendo en 5173. Los recorridos de registro, documentos, atención y recordatorios se ejecutaron en bases temporales.
 
 ## Estructura
 

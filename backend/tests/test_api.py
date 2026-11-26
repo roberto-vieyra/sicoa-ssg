@@ -241,7 +241,13 @@ def test_export_and_pdf_endpoints(client, auth, payload):
     ]:
         result = client.get(path, headers=auth)
         assert result.status_code == 200
-        assert "attachment;" in result.headers["content-disposition"]
+        assert result.headers["content-disposition"].startswith("inline;")
+        assert result.headers["x-content-type-options"] == "nosniff"
+        assert result.headers["cache-control"] == "no-store"
+        assert result.headers["x-frame-options"] == "SAMEORIGIN"
+        assert result.headers["content-security-policy"] == "frame-ancestors 'self'"
+        attachment = client.get(path, params={"disposition": "attachment"}, headers=auth)
+        assert attachment.headers["content-disposition"].startswith("attachment;")
         verify_single_page_letter_pdf(result.content, landscape)
 
 

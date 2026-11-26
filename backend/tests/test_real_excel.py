@@ -52,7 +52,7 @@ def test_real_962_rows_six_displacements_and_blank_folios(real_excel):
     assert semaphore(indexed["SSG331"], date(2026, 11, 10))["codigo"] == "GRIS_INFORMATIVO"
     assert semaphore(indexed["SSG816"], date(2026, 11, 10))["codigo"] == "AZUL_ATENDIDO"
     assert semaphore(indexed["SSG598"], date(2026, 11, 10))["codigo"] == "ROJO_VENCIDO"
-    assert semaphore(indexed["SSG962"], date(2026, 11, 10))["etiqueta"] == "PENDIENTE DE PLAZO"
+    assert semaphore(indexed["SSG962"], date(2026, 11, 10))["codigo"] == "SIN_PLAZO_CRITICO"
 
 
 def test_real_import_endpoint_idempotence_directory_and_next_folio(real_client, real_excel):

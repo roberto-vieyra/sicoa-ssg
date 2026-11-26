@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   addBusinessDays,
   businessDaysBetween,
+  classifyRisk,
+  highlightParts,
   normalized,
   personForNumber,
   semaphore,
@@ -23,15 +25,15 @@ test("límites de semáforo y precedencia de cancelación y atención", () => {
     estatus_atencion: "PENDIENTE",
     fecha_limite_respuesta: "2026-11-12",
   };
-  assert.equal(semaphore(base, "2026-11-10").codigo, "AMBAR_POR_VENCER");
+  assert.equal(semaphore(base, "2026-11-10").codigo, "AMBAR_CRITICO_48H");
   assert.equal(
     semaphore({ ...base, fecha_limite_respuesta: "2026-11-13" }, "2026-11-10")
       .codigo,
     "VERDE_EN_TIEMPO",
   );
   assert.equal(
-    semaphore({ ...base, fecha_limite_respuesta: null }, "2026-11-10").etiqueta,
-    "PENDIENTE DE PLAZO",
+    semaphore({ ...base, fecha_limite_respuesta: null }, "2026-11-10").codigo,
+    "PENDIENTE_SIN_PLAZO",
   );
   assert.equal(
     semaphore({ ...base, estatus_atencion: "ATENDIDO" }, "2026-11-30").codigo,
@@ -40,6 +42,57 @@ test("límites de semáforo y precedencia de cancelación y atención", () => {
   assert.equal(
     semaphore({ ...base, estatus_atencion: "CANCELADO" }, "2026-11-30").codigo,
     "GRIS_INFORMATIVO",
+  );
+});
+test("feriados, riesgo institucional y rezago por edad hábil", () => {
+  const holidays = ["2026-11-16"];
+  assert.equal(addBusinessDays("2026-11-13", 1, holidays), "2026-11-17");
+  assert.equal(businessDaysBetween("2026-11-13", "2026-11-18", holidays), 2);
+  for (const value of [
+    "SABG/OIC/1",
+    "UJ/DJACC/20",
+    "DCI/12",
+    "shcp",
+    "Secretaría de Hacienda",
+    "Órgano Interno de Control",
+    "Contraloría",
+    "Director General",
+  ])
+    assert.equal(classifyRisk({ asunto: value }), "CRITICO");
+  for (const value of [
+    "Auditoría",
+    "URGENTE",
+    "24 HR",
+    "Requerimiento",
+    "Seguros",
+    "Litigio",
+    "INSUS",
+    "SEDENA",
+  ])
+    assert.equal(classifyRisk({ firmante_cargo: value }), "ALTO");
+  assert.equal(
+    classifyRisk({ asunto: "Correspondencia administrativa" }),
+    "ESTANDAR",
+  );
+  const row = { requiere_respuesta: true, fecha_recepcion: "2026-11-13" };
+  assert.equal(
+    semaphore(row, "2026-11-17", holidays, 2).codigo,
+    "PENDIENTE_SIN_PLAZO",
+  );
+  assert.equal(
+    semaphore(row, "2026-11-18", holidays, 2).codigo,
+    "REZAGO_SIN_PLAZO",
+  );
+  assert.equal(
+    semaphore({ ...row, nivel_riesgo: "CRITICO" }, "2026-11-18", holidays, 2)
+      .codigo,
+    "SIN_PLAZO_CRITICO",
+  );
+  assert.deepEqual(
+    highlightParts("Peña / PEÑA", "pena")
+      .filter((p) => p.match)
+      .map((p) => p.text),
+    ["Peña", "PEÑA"],
   );
 });
 test("prefijos ambiguos no seleccionan un firmante incorrecto", () => {

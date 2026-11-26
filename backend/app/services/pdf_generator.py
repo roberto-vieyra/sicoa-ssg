@@ -10,7 +10,9 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Paragraph
 
-from backend.app.services.calendar import semaphore
+from backend.app.services.alerts import RISK_LABEL
+from backend.app.services.calendar import PRIORITY, semaphore
+from backend.app.services.calendar_service import BusinessCalendar
 
 INK = colors.HexColor("#26333e")
 WINE = colors.HexColor("#691c32")
@@ -18,7 +20,10 @@ GOLD = colors.HexColor("#9f7a3e")
 PALE = colors.HexColor("#f2f4f6")
 STATUS = {
     "ROJO_VENCIDO": "#a52c30",
-    "AMBAR_POR_VENCER": "#855700",
+    "AMBAR_CRITICO_48H": "#855700",
+    "SIN_PLAZO_CRITICO": "#7d2948",
+    "REZAGO_SIN_PLAZO": "#58486e",
+    "PENDIENTE_SIN_PLAZO": "#536575",
     "VERDE_EN_TIEMPO": "#15694d",
     "AZUL_ATENDIDO": "#205a91",
     "GRIS_INFORMATIVO": "#56636e",
@@ -120,11 +125,11 @@ def finish(canvas, stream, landscape=False):
     return content
 
 
-def volante_pdf(item, reference: date) -> bytes:
+def volante_pdf(item, reference: date, calendar=BusinessCalendar()) -> bytes:
     stream = BytesIO()
     canvas = Canvas(stream, pagesize=(612, 792), pageCompression=1)
     header(canvas, 612, 792, "VOLANTE OFICIAL DE TURNO Y CONTROL DE OFICIO", reference)
-    status = semaphore(item, reference)
+    status = semaphore(item, reference, calendar)
     canvas.setFont("Courier-Bold", 22)
     canvas.setFillColor(WINE)
     canvas.drawString(32, 641, item.folio_ssg)
@@ -226,7 +231,7 @@ def kpis(records):
     return result
 
 
-def alertas_pdf(records, reference: date) -> bytes:
+def alertas_pdf(records, reference: date, calendar=BusinessCalendar()) -> bytes:
     stream = BytesIO()
     canvas = Canvas(stream, pagesize=(792, 612), pageCompression=1)
     header(canvas, 792, 612, "REPORTE EJECUTIVO DE SEMÁFORO Y ALERTAS", reference)
@@ -246,10 +251,9 @@ def alertas_pdf(records, reference: date) -> bytes:
         for r in records
         if r.requiere_respuesta and r.estatus_atencion not in {"ATENDIDO", "CANCELADO"}
     ]
-    rank = {"ROJO_VENCIDO": 0, "AMBAR_POR_VENCER": 1, "VERDE_EN_TIEMPO": 2}
     pending.sort(
         key=lambda r: (
-            rank.get(semaphore(r, reference)["codigo"], 3),
+            PRIORITY[semaphore(r, reference, calendar)["codigo"]],
             r.fecha_limite_respuesta or date.min,
             r.folio_ssg,
         )
@@ -261,14 +265,15 @@ def alertas_pdf(records, reference: date) -> bytes:
         (100, 54, "ÁREA"),
         (154, 92, "PLAZO"),
         (246, 106, "SEMÁFORO"),
-        (352, 64, "D. HÁB."),
-        (416, 344, "ASUNTO"),
+        (352, 50, "D. HÁB."),
+        (402, 69, "RIESGO"),
+        (471, 289, "ASUNTO"),
     ]
     table_header(canvas, columns, 381)
     row_height = min(28, 300 / max(len(visible), 1))
     for index, item in enumerate(visible):
         y = 381 - (index + 1) * row_height
-        state = semaphore(item, reference)
+        state = semaphore(item, reference, calendar)
         if index % 2 == 0:
             canvas.setFillColor(PALE)
             canvas.rect(32, y, 728, row_height, fill=1, stroke=0)
@@ -278,9 +283,22 @@ def alertas_pdf(records, reference: date) -> bytes:
             item.fecha_limite_respuesta or "Sin plazo",
             state["etiqueta"],
             state["dias_habiles"] if state["dias_habiles"] is not None else "-",
+            RISK_LABEL[item.nivel_riesgo],
             item.asunto,
         ]
         for (x, width, _), value in zip(columns, values, strict=True):
+            ink = INK
+            if x == 246:
+                ink = colors.HexColor(STATUS[state["codigo"]])
+            elif x == 402:
+                fill, foreground = {
+                    "CRITICO": ("#F5DDE3", "#6E1832"),
+                    "ALTO": ("#FBEDC7", "#604000"),
+                    "ESTANDAR": ("#E3EAE8", "#2F4942"),
+                }[item.nivel_riesgo]
+                canvas.setFillColor(colors.HexColor(fill))
+                canvas.roundRect(x + 1, y + 3, width - 4, row_height - 6, 3, fill=1, stroke=0)
+                ink = colors.HexColor(foreground)
             text_box(
                 canvas,
                 str(value),
@@ -289,7 +307,8 @@ def alertas_pdf(records, reference: date) -> bytes:
                 width - 10,
                 row_height - 5,
                 8,
-                color=colors.HexColor(STATUS[state["codigo"]]) if x == 246 else INK,
+                bold=x == 402,
+                color=ink,
             )
     if not visible:
         text_box(canvas, "Sin oficios pendientes de respuesta.", 40, 330, 650, 30, 11)

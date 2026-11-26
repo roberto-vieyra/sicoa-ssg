@@ -1,20 +1,22 @@
 from contextlib import asynccontextmanager
 from datetime import date
 from io import BytesIO
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 from pypdf import PdfReader
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+from backend.app.alert_routes import router as alert_router
 from backend.app.core.config import ROOT, Settings
 from backend.app.core.security import (
     DUMMY_HASH,
-    check_scope,
     current_user,
     get_db,
     issue_token,
@@ -26,19 +28,31 @@ from backend.app.db.migrations import migrate
 from backend.app.db.models import Area, AuditLog, Counter, Funcionario, ImportBatch, Oficio, User
 from backend.app.db.seed import seed
 from backend.app.db.session import make_engine, session_factory
-from backend.app.schemas import FuncionarioInput, FuncionarioPatch, Login, OficioCreate, OficioPatch
+from backend.app.schemas import (
+    FuncionarioInput,
+    FuncionarioPatch,
+    Login,
+    OficioCreate,
+    OficioPatch,
+    Risk,
+)
+from backend.app.services.alerts import list_records
 from backend.app.services.audit import log
 from backend.app.services.calendar import semaphore
+from backend.app.services.calendar_service import load_calendar
 from backend.app.services.directory import canonical_name, normalize
 from backend.app.services.excel_sync import export_excel, import_excel
 from backend.app.services.operations import (
     create_oficio,
+    get_record,
     mutate,
     scoped_query,
     serialize,
     validate_patch,
 )
 from backend.app.services.pdf_generator import acuse_entrega_pdf, alertas_pdf, kpis, volante_pdf
+
+Disposition = Literal["inline", "attachment"]
 
 
 def bootstrap(engine, sessions, settings):
@@ -76,17 +90,27 @@ def create_app(settings: Settings | None = None):
         engine.dispose()
 
     app = FastAPI(
-        title="SICOA-SSG", version="1.0.0", lifespan=lifespan, docs_url=None, redoc_url=None
+        title="SICOA-SSG", version="2.0.0", lifespan=lifespan, docs_url=None, redoc_url=None
     )
     app.state.settings, app.state.engine, app.state.sessions = config, engine, sessions
     app.add_middleware(
         CORSMiddleware,
         allow_origins=config.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "PATCH"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
         expose_headers=["Content-Disposition"],
     )
+
+    app.include_router(alert_router)
+
+    @app.middleware("http")
+    async def frame_policy(request, call_next):
+        result = await call_next(request)
+        result.headers["X-Frame-Options"] = "SAMEORIGIN"
+        result.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        result.headers["X-Content-Type-Options"] = "nosniff"
+        return result
 
     @app.exception_handler(IntegrityError)
     async def integrity_error(_, __):
@@ -127,7 +151,9 @@ def create_app(settings: Settings | None = None):
         return {
             "today": config.today(),
             "timezone": config.timezone,
-            "business_calendar": "lunes a viernes; sin días inhábiles adicionales",
+            "business_calendar": "Lunes a viernes, excepto días inhábiles activos",
+            "inhabiles": sorted(load_calendar(db).holidays),
+            "dias_rezago_sin_plazo": load_calendar(db).backlog_days,
             "areas": [serialize(a, config.today()) for a in db.scalars(select(Area))],
         }
 
@@ -185,37 +211,47 @@ def create_app(settings: Settings | None = None):
         area: str = "",
         estado: str = "",
         semaforo: str = "",
+        nivel_riesgo: Risk | None = None,
+        doc_status: Literal[
+            "todos", "con_entrada", "sin_entrada", "con_acuse", "sin_acuse"
+        ] = "todos",
+        naturaleza: Literal["todos", "ORIGINAL", "CC"] = "todos",
+        fecha_desde: date | None = None,
+        fecha_hasta: date | None = None,
+        sort_by: Literal["consecutivo_desc", "urgencia_asc", "recepcion_desc"] = "consecutivo_desc",
         page: int = Query(1, ge=1),
         page_size: int = Query(50, ge=1, le=200),
         user=Depends(current_user),
         db=Depends(get_db),
     ):
         query = scoped_query(user)
-        if q:
-            query = query.where(
-                or_(
-                    Oficio.folio_ssg.ilike(f"%{q}%"),
-                    Oficio.numero_oficio.ilike(f"%{q}%"),
-                    Oficio.asunto.ilike(f"%{q}%"),
-                    Oficio.firmante_nombre.ilike(f"%{q}%"),
-                )
-            )
         if area:
             query = query.where(Oficio.area_asignada == area)
         if estado:
             query = query.where(Oficio.estatus_atencion == estado)
+        if nivel_riesgo:
+            query = query.where(Oficio.nivel_riesgo == nivel_riesgo)
+        if naturaleza != "todos":
+            query = query.where(Oficio.naturaleza == naturaleza)
+        if fecha_desde and fecha_hasta and fecha_desde > fecha_hasta:
+            raise HTTPException(422, "El inicio del intervalo debe preceder al fin.")
+        if fecha_desde:
+            query = query.where(Oficio.fecha_recepcion >= fecha_desde)
+        if fecha_hasta:
+            query = query.where(Oficio.fecha_recepcion <= fecha_hasta)
         reference = config.today()
-        start = (page - 1) * page_size
-        ordered = query.order_by(Oficio.id.desc())
-        if semaforo:
-            matched = [
-                r for r in db.scalars(ordered) if semaphore(r, reference)["codigo"] == semaforo
-            ]
-            total = len(matched)
-            records = matched[start : start + page_size]
-        else:
-            total = db.scalar(select(func.count()).select_from(query.subquery()))
-            records = db.scalars(ordered.offset(start).limit(page_size))
+        records, total = list_records(
+            db,
+            query,
+            reference=reference,
+            calendar=load_calendar(db),
+            q=q,
+            semaforo=semaforo,
+            doc_status=doc_status,
+            sort_by=sort_by,
+            start=(page - 1) * page_size,
+            size=page_size,
+        )
         return {
             "items": [serialize(r, reference) for r in records],
             "total": total,
@@ -227,11 +263,11 @@ def create_app(settings: Settings | None = None):
     def summary(user=Depends(current_user), db=Depends(get_db)):
         items = list(db.scalars(scoped_query(user)))
         reference = config.today()
-        statuses = [semaphore(r, reference)["codigo"] for r in items]
+        statuses = [semaphore(r, reference, load_calendar(db))["codigo"] for r in items]
         return {
             "total": len(items),
             "vencidos": statuses.count("ROJO_VENCIDO"),
-            "por_vencer": statuses.count("AMBAR_POR_VENCER"),
+            "por_vencer": statuses.count("AMBAR_CRITICO_48H"),
             "en_tiempo": statuses.count("VERDE_EN_TIEMPO"),
             "atendidos": statuses.count("AZUL_ATENDIDO"),
             "informativos": statuses.count("GRIS_INFORMATIVO"),
@@ -262,7 +298,9 @@ def create_app(settings: Settings | None = None):
     @app.get("/api/oficios/export-excel")
     def excel(user=Depends(current_user), db=Depends(get_db)):
         content = export_excel(
-            db.scalars(scoped_query(user).order_by(Oficio.id)).all(), config.today()
+            db.scalars(scoped_query(user).order_by(Oficio.id)).all(),
+            config.today(),
+            load_calendar(db),
         )
         return download(
             content,
@@ -277,13 +315,6 @@ def create_app(settings: Settings | None = None):
         db.commit()
         return serialize(record, config.today())
 
-    def get_record(db, record_id, user):
-        record = db.get(Oficio, record_id)
-        if not record:
-            raise HTTPException(404, "Oficio no encontrado.")
-        check_scope(user, record)
-        return record
-
     @app.get("/api/oficios/{record_id}")
     def read(record_id: int, user=Depends(current_user), db=Depends(get_db)):
         return serialize(get_record(db, record_id, user), config.today())
@@ -294,7 +325,14 @@ def create_app(settings: Settings | None = None):
         record = get_record(db, record_id, user)
         require_writer(user, record)
         changes = body.model_dump(exclude_unset=True, exclude={"version"})
-        allowed = {"estatus_atencion", "nota_atencion", "oficio_respuesta_numero", "fecha_atencion"}
+        allowed = {
+            "estatus_atencion",
+            "nota_atencion",
+            "oficio_respuesta_numero",
+            "fecha_atencion",
+            "plazo_tipo",
+            "fecha_limite_respuesta",
+        }
         if user.role == "Responsable_Area" and (
             not set(changes) <= allowed
             or changes.get("estatus_atencion") in {"CANCELADO", "CONOCIMIENTO"}
@@ -304,12 +342,15 @@ def create_app(settings: Settings | None = None):
             )
         if not changes:
             raise HTTPException(422, "No hay cambios para guardar.")
-        changes = validate_patch(record, changes)
+        changes = validate_patch(record, changes, load_calendar(db))
         action = (
             "CIERRE"
             if changes.get("estatus_atencion") == "ATENDIDO"
             else "TURNO"
-            if {"area_asignada", "responsables_detalle"}.intersection(changes)
+            if any(
+                k in changes and changes[k] != getattr(record, k)
+                for k in ("area_asignada", "responsables_detalle")
+            )
             else "EDICION"
         )
         mutate(db, record, body.version, changes, user.username, action, config.today())
@@ -331,6 +372,41 @@ def create_app(settings: Settings | None = None):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(content)
         return relative, destination
+
+    @app.post("/api/oficios/con-documento", status_code=201)
+    async def create_with_pdf(
+        datos: str = Form(...),
+        file: UploadFile = File(...),
+        user=Depends(current_user),
+        db=Depends(get_db),
+    ):
+        require_dispatcher(user)
+        try:
+            body = OficioCreate.model_validate_json(datos)
+        except ValidationError as error:
+            raise HTTPException(422, "Datos de oficio inválidos: " + str(error)) from error
+        relative, destination = await save_pdf(file)
+        try:
+            record = create_oficio(db, body, user.username)
+            mutate(
+                db,
+                record,
+                record.version,
+                {
+                    "tiene_documento_entrada": True,
+                    "documento_entrada_nombre": safe_filename(file.filename or "entrada.pdf"),
+                    "documento_entrada_ruta": relative,
+                },
+                user.username,
+                "CARGA_DOCUMENTO",
+                config.today(),
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            destination.unlink(missing_ok=True)
+            raise
+        return serialize(record, config.today())
 
     @app.post("/api/oficios/{record_id}/documento")
     async def entry_document(
@@ -411,8 +487,64 @@ def create_app(settings: Settings | None = None):
             raise
         return serialize(record, config.today())
 
+    @app.post("/api/oficios/{record_id}/acuse-respuesta")
+    async def upload_receipt(
+        record_id: int,
+        version: int = Form(..., ge=1),
+        file: UploadFile = File(...),
+        user=Depends(current_user),
+        db=Depends(get_db),
+    ):
+        record = get_record(db, record_id, user)
+        require_writer(user, record)
+        relative, destination = await save_pdf(file)
+        try:
+            mutate(
+                db,
+                record,
+                version,
+                {
+                    "tiene_acuse_respuesta": True,
+                    "acuse_respuesta_nombre": safe_filename(file.filename or "acuse.pdf"),
+                    "acuse_respuesta_ruta": relative,
+                },
+                user.username,
+                "CARGA_ACUSE",
+                config.today(),
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            destination.unlink(missing_ok=True)
+            raise
+        return serialize(record, config.today())
+
+    @app.get("/api/oficios/{record_id}/documento-entrada")
+    def entrada(
+        record_id: int,
+        disposition: Disposition = "inline",
+        user=Depends(current_user),
+        db=Depends(get_db),
+    ):
+        return document(record_id, "entrada", disposition, user, db)
+
+    @app.get("/api/oficios/{record_id}/acuse-respuesta")
+    def acuse(
+        record_id: int,
+        disposition: Disposition = "inline",
+        user=Depends(current_user),
+        db=Depends(get_db),
+    ):
+        return document(record_id, "acuse", disposition, user, db)
+
     @app.get("/api/oficios/{record_id}/documentos/{kind}")
-    def document(record_id: int, kind: str, user=Depends(current_user), db=Depends(get_db)):
+    def document(
+        record_id: int,
+        kind: str,
+        disposition: Disposition = "inline",
+        user=Depends(current_user),
+        db=Depends(get_db),
+    ):
         record = get_record(db, record_id, user)
         if kind not in {"entrada", "acuse"}:
             raise HTTPException(404, "Tipo de documento no encontrado.")
@@ -433,23 +565,42 @@ def create_app(settings: Settings | None = None):
         ):
             raise HTTPException(404, "Documento no disponible.")
         return FileResponse(
-            destination, media_type="application/pdf", filename=name or "documento.pdf"
+            destination,
+            media_type="application/pdf",
+            filename=name or "documento.pdf",
+            content_disposition_type=disposition,
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/api/oficios/{record_id}/volante-pdf")
-    def volante(record_id: int, user=Depends(current_user), db=Depends(get_db)):
+    def volante(
+        record_id: int,
+        disposition: Disposition = "inline",
+        user=Depends(current_user),
+        db=Depends(get_db),
+    ):
         record = get_record(db, record_id, user)
-        return download(volante_pdf(record, config.today()), f"volante-{record.folio_ssg}.pdf")
+        return download(
+            volante_pdf(record, config.today(), load_calendar(db)),
+            f"volante-{record.folio_ssg}.pdf",
+            disposition=disposition,
+        )
 
     @app.get("/api/reportes/alertas-pdf")
-    def alerts(user=Depends(current_user), db=Depends(get_db)):
+    def alerts(disposition: Disposition = "inline", user=Depends(current_user), db=Depends(get_db)):
         return download(
-            alertas_pdf(list(db.scalars(scoped_query(user))), config.today()), "alertas-ssg.pdf"
+            alertas_pdf(list(db.scalars(scoped_query(user))), config.today(), load_calendar(db)),
+            "alertas-ssg.pdf",
+            disposition=disposition,
         )
 
     @app.get("/api/reportes/acuse-entrega-pdf")
     def delivery(
-        ids: str = "", offset: int = Query(0, ge=0), user=Depends(current_user), db=Depends(get_db)
+        ids: str = "",
+        offset: int = Query(0, ge=0),
+        disposition: Disposition = "inline",
+        user=Depends(current_user),
+        db=Depends(get_db),
     ):
         query = scoped_query(user).order_by(Oficio.id)
         if ids:
@@ -463,7 +614,11 @@ def create_app(settings: Settings | None = None):
         else:
             query = query.where(Oficio.estatus_atencion.not_in(["ATENDIDO", "CANCELADO"]))
         items = list(db.scalars(query))[offset:]
-        return download(acuse_entrega_pdf(items, config.today()), "acuse-entrega-ssg.pdf")
+        return download(
+            acuse_entrega_pdf(items, config.today()),
+            "acuse-entrega-ssg.pdf",
+            disposition=disposition,
+        )
 
     @app.get("/api/oficios/{record_id}/historial")
     def history(record_id: int, user=Depends(current_user), db=Depends(get_db)):
@@ -511,12 +666,14 @@ def safe_filename(value):
     return value.replace("\\", "/").split("/")[-1][:250]
 
 
-def download(content, filename, media_type="application/pdf"):
+def download(
+    content, filename, media_type="application/pdf", disposition: Disposition = "attachment"
+):
     return Response(
         content,
         media_type=media_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": f'{disposition}; filename="{filename}"',
             "Cache-Control": "no-store",
         },
     )

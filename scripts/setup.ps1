@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$LanIp = '127.0.0.1', [switch]$Offline, [string]$Wheelhouse = 'vendor\wheels')
+param([string]$LanIp = '127.0.0.1', [switch]$Offline, [string]$Wheelhouse = 'vendor\wheels', [ValidateRange(1,65535)][int]$Port = 5173)
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $repoRoot
@@ -7,8 +7,8 @@ try {
     $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
     $npmCli = Join-Path (Split-Path (Get-Command npm.cmd -ErrorAction Stop).Source) 'node_modules\npm\bin\npm-cli.js'
     $nodeVersion = & $nodeExe --version
-    if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v22\.' -or [version]$nodeVersion.TrimStart('v') -lt [version]'22.13') {
-        throw 'Se requiere Node.js 22 (22.13 o posterior).'
+    if ($LASTEXITCODE -ne 0 -or [version]$nodeVersion.TrimStart('v') -lt [version]'22.13') {
+        throw 'Se requiere Node.js 22.13 o posterior.'
     }
     if (-not (Test-Path '.venv\Scripts\python.exe')) {
         & python -m venv .venv
@@ -24,5 +24,5 @@ try {
         & $nodeExe $npmCli run build
         if ($LASTEXITCODE -ne 0) { throw 'Falló la compilación del frontend.' }
     } finally { Pop-Location }
-    & "$PSScriptRoot\post_pull_sync.ps1" -LanIp $LanIp
+    & "$PSScriptRoot\post_pull_sync.ps1" -LanIp $LanIp -Port $Port
 } finally { Pop-Location }

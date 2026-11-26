@@ -24,7 +24,8 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  timeout: 180_000,
+  timeout: 360_000,
+  expect: { timeout: 15_000 },
   reporter: [["list"], ["html", { open: "never" }]],
   webServer: {
     command: `"${python}" -m scripts.qa_artifacts --host ${host} --serve ${port}`,
@@ -36,6 +37,8 @@ export default defineConfig({
   use: {
     baseURL,
     browserName: "chromium",
+    channel: "chromium",
+    actionTimeout: 45_000,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
