@@ -1,23 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, download, errorMessage } from "./api";
-import type { Audit, Config, DocKind, Oficio, Person, User } from "./types";
-import logo from "./assets/sello-ssg.png";
+import type { Config, DocKind, Oficio, Person, User } from "./types";
+
 import { Directory } from "./components/Directory";
 import { Icon } from "./components/Icon";
-import { Modal } from "./components/Modal";
-import { Dossier, History } from "./components/Dossier";
+
+import { Dossier } from "./components/Dossier";
 import { Inbox } from "./components/Inbox";
 import { initialFilters, type Filters } from "./model/filters";
 import { Guard } from "./components/Guard";
 import { useGuard } from "./useGuard";
 import { FollowUp, type FollowAction } from "./components/FollowUp";
-import { Reports } from "./components/Reports";
+
 import { Settings } from "./components/Settings";
 import { OficioForm } from "./components/OficioForm";
-import { dateLabel } from "./utils/labels";
-import "./console.css";
+import "./studio.css";
 
-type Panel = "guard" | "reports" | "directory" | "settings" | "audit" | null;
+type Panel = "guard" | "directory" | null;
 type Case = {
   record: Oficio;
   kind: DocKind;
@@ -40,9 +39,8 @@ export function Console({
   user: User;
   onLogout: () => void;
 }) {
-  const [compact, setCompact] = useState(
-    () => localStorage.getItem("sicoa-sidebar") === "compact",
-  );
+  const [settings, setSettings] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
   const [detail, setDetail] = useState<Case | null>(null);
@@ -53,8 +51,6 @@ export function Console({
   } | null>(null);
   const [initialConfig, setConfig] = useState<Config | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
-  const [audit, setAudit] = useState<Audit[]>([]);
-  const [marked, setMarked] = useState<number[]>([]);
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(1);
   const [list, setList] = useState<Page>({ items: [], total: 0 });
@@ -64,6 +60,25 @@ export function Console({
   const [notice, setNotice] = useState("");
   const importInput = useRef<HTMLInputElement>(null);
   const sequence = useRef(0);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPanel(null);
+        setDetail(null);
+        requestAnimationFrame(() => search.current?.focus());
+      }
+      if (e.key === "Escape") {
+        setMenu(false);
+        if (document.activeElement === search.current) {
+          setFilters((f) => ({ ...f, q: "" }));
+          setPage(1);
+        }
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   const dispatcher =
     user.role === "Administrador" || user.role === "Oficialia_Despachador";
   const guard = useGuard(user, revision, panel === "guard");
@@ -126,8 +141,6 @@ export function Console({
   function navigate(p: Panel) {
     setMenu(false);
     setPanel(p);
-    if (p === "audit")
-      void act(async () => setAudit(await api<Audit[]>("/audit-logs")));
     if (!p) {
       setFilters(initialFilters);
       setPage(1);
@@ -149,14 +162,9 @@ export function Console({
     view: "documento" | "atencion",
     receipt = false,
   ) {
-    const ids = [
-      ...new Set(
-        [
-          ...(guard.data?.alertas_activas || []),
-          ...(guard.data?.brechas || []),
-        ].map((r) => r.id),
-      ),
-    ];
+    const ids = Object.values(guard.data?.grupos || {})
+      .flat()
+      .map((r) => r.id);
     void act(() =>
       openById(
         id,
@@ -197,11 +205,6 @@ export function Console({
       }
     });
   }
-  function mark(id: number) {
-    if (marked.includes(id)) setMarked(marked.filter((x) => x !== id));
-    else if (marked.length < 10) setMarked([...marked, id]);
-    else setNotice("Cada hoja de entrega admite hasta 10 oficios.");
-  }
   async function importBook(file?: File) {
     if (!file) return;
     const data = new FormData();
@@ -221,155 +224,166 @@ export function Console({
       await refreshPeople();
     });
   }
-  const nav: [Panel, string, string][] = [
-    [null, "inbox", "Correspondencia"],
-    ["directory", "users", "Directorio"],
-    ["reports", "file", "Reportes y entrega"],
-  ];
-  if (user.role === "Administrador" || user.role === "Auditor")
-    nav.push(["audit", "history", "Bitácora"]);
-  if (user.role === "Administrador")
-    nav.push(["settings", "settings", "Configuración"]);
-  const navButtons = nav.map(([key, icon, label]) => (
-    <button
-      key={label}
-      className={panel === key ? "active" : ""}
-      title={label}
-      aria-label={label}
-      aria-current={panel === key ? "page" : undefined}
-      onClick={() => navigate(key)}
-    >
-      <Icon name={icon} />
-      <span>{label}</span>
-    </button>
-  ));
+  const count = guard.data?.contador_por_vencer || 0;
+  const changeFilters = (f: Filters) => {
+    setFilters(f);
+    setPage(1);
+  };
   return (
-    <div className={"doc-console" + (compact ? " nav-compact" : "")}>
-      <aside className="doc-sidebar">
-        <div className="brand">
-          <img src={logo} alt="Emblema SSG" />
-          <div>
-            <strong>
-              SICOA<span>—SSG</span>
-            </strong>
-            <small>Servicios Generales</small>
-          </div>
-        </div>
-        <nav aria-label="Navegación principal">{navButtons}</nav>
-        <button
-          className="collapse-nav"
-          aria-label={
-            compact ? "Expandir barra lateral" : "Contraer barra lateral"
-          }
-          title={compact ? "Expandir barra lateral" : "Contraer barra lateral"}
-          onClick={() => {
-            setCompact(!compact);
-            localStorage.setItem(
-              "sicoa-sidebar",
-              compact ? "expanded" : "compact",
-            );
-          }}
-        >
-          <Icon name="panel" />
-          <span>Contraer menú</span>
-        </button>
-      </aside>
-      <div className="doc-shell">
-        <header className="doc-topbar">
+    <div className="studio">
+      {!detail && (
+        <>
+          <header className="studio-top">
+            <strong className="wordmark">SICOA</strong>
+            <nav aria-label="Navegación principal">
+              {(
+                [
+                  [null, "Oficios"],
+                  ["guard", "Por vencer"],
+                  ["directory", "Directorio"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={label}
+                  aria-current={panel === key ? "page" : undefined}
+                  onClick={() => navigate(key)}
+                >
+                  {label}
+                  {key === "guard" && count > 0 && (
+                    <b className="due-count">{count}</b>
+                  )}
+                </button>
+              ))}
+            </nav>
+            <label className="command">
+              <Icon name="search" />
+              <input
+                ref={search}
+                aria-label="Buscar oficios"
+                placeholder="Buscar oficios…"
+                value={filters.q}
+                onChange={(e) => {
+                  setPanel(null);
+                  changeFilters({ ...filters, q: e.target.value });
+                }}
+              />
+              <kbd>Ctrl K</kbd>
+            </label>
+            {dispatcher && (
+              <button
+                className="primary"
+                onClick={() =>
+                  act(async () => {
+                    const n = await api<{
+                      disponible: boolean;
+                      folio_ssg: string;
+                    }>("/oficios/next-folio");
+                    if (!n.disponible)
+                      throw Error("Se agotó el rango de folios.");
+                    setCapture({ next: n.folio_ssg });
+                  })
+                }
+              >
+                + Nuevo oficio
+              </button>
+            )}
+            <div className="menu-wrap">
+              <button
+                aria-label="Más opciones"
+                aria-expanded={menu}
+                onClick={() => setMenu(!menu)}
+              >
+                ···
+              </button>
+              {menu && (
+                <div className="popover">
+                  {dispatcher && (
+                    <button
+                      onClick={() => {
+                        setMenu(false);
+                        importInput.current?.click();
+                      }}
+                    >
+                      Importar Excel
+                    </button>
+                  )}
+                  <button
+                    onClick={() => {
+                      setMenu(false);
+                      void act(() =>
+                        download(
+                          "/oficios/export-excel",
+                          "correspondencia.xlsx",
+                        ),
+                      );
+                    }}
+                  >
+                    Exportar Excel
+                  </button>
+                  {user.role === "Administrador" && (
+                    <button
+                      onClick={() => {
+                        setMenu(false);
+                        setSettings(true);
+                      }}
+                    >
+                      Días inhábiles y ajustes
+                    </button>
+                  )}
+                  <button onClick={onLogout}>Cerrar sesión</button>
+                </div>
+              )}
+            </div>
+          </header>
+          <main className="studio-main">
+            {panel === null && (
+              <Inbox
+                filters={filters}
+                setFilters={changeFilters}
+                config={config}
+                items={list.items}
+                total={list.total}
+                page={page}
+                setPage={setPage}
+                loading={loading}
+                dispatcher={dispatcher}
+                open={(r) =>
+                  setDetail({ record: r, kind: "entrada", tab: "documento" })
+                }
+              />
+            )}
+            {panel === "directory" && (
+              <Directory
+                people={people}
+                editable={dispatcher}
+                areas={config?.areas || []}
+                onSaved={() => Promise.all([refreshPeople(), refreshConfig()])}
+              />
+            )}
+            {panel === "guard" && (
+              <Guard
+                data={guard.data}
+                user={user}
+                onOpen={(id) => openAlert(id, "documento")}
+                onUpdate={reload}
+              />
+            )}
+          </main>
+        </>
+      )}
+      {(error || guard.error) && (
+        <div className="error-box notice-toast" role="alert">
+          {error || guard.error}
           <button
-            className="icon-button mobile-nav"
-            onClick={() => setMenu(true)}
-            aria-label="Abrir menú de operación"
+            onClick={() => {
+              setError("");
+              reload();
+            }}
           >
-            <Icon name="menu" />
+            Actualizar
           </button>
-          <span className="crumb">
-            <Icon name="inbox" />
-            Mesa de control <i>/</i> <b>Correspondencia</b>
-          </span>
-          <div className="top-tools">
-            <time className="mono top-date">
-              {dateLabel(config?.today || null)}
-            </time>
-            <button
-              className="guard-button"
-              aria-label={
-                "Guardia del día, " +
-                (guard.data?.total_urgentes_campana ?? 0) +
-                " alertas urgentes"
-              }
-              onClick={() => setPanel("guard")}
-            >
-              <Icon name="bell" />
-              <span>Guardia del día</span>
-              <b className="mono">
-                {guard.data?.total_urgentes_campana ?? "–"}
-              </b>
-            </button>
-            <span className="user-stamp" title={user.display_name}>
-              {user.username.slice(0, 2).toUpperCase()}
-            </span>
-            <span className="top-user">
-              {user.username}
-              <small>{user.role.replaceAll("_", " ")}</small>
-            </span>
-            <button
-              className="icon-button"
-              aria-label="Cerrar sesión"
-              onClick={onLogout}
-            >
-              <Icon name="exit" />
-            </button>
-          </div>
-        </header>
-        {(error || guard.error) && (
-          <div className="error-box" role="alert">
-            {error || guard.error}
-            <button
-              onClick={() => {
-                setError("");
-                reload();
-              }}
-            >
-              Actualizar
-            </button>
-          </div>
-        )}
-        <Inbox
-          filters={filters}
-          setFilters={(f) => {
-            setFilters(f);
-            setPage(1);
-          }}
-          metrics={guard.data}
-          config={config}
-          items={list.items}
-          total={list.total}
-          page={page}
-          setPage={setPage}
-          loading={loading}
-          dispatcher={dispatcher}
-          marked={marked}
-          mark={mark}
-          open={(r, kind, doc) => {
-            setDetail({ record: r, kind, tab: doc ? "documento" : "datos" });
-          }}
-          reports={() => setPanel("reports")}
-          importBook={() => importInput.current?.click()}
-          exportBook={() =>
-            act(() => download("/oficios/export-excel", "correspondencia.xlsx"))
-          }
-          create={() =>
-            act(async () => {
-              const n = await api<{ disponible: boolean; folio_ssg: string }>(
-                "/oficios/next-folio",
-              );
-              if (!n.disponible) throw Error("Se agotó el rango de folios.");
-              setCapture({ next: n.folio_ssg });
-            })
-          }
-        />
-      </div>
+        </div>
+      )}
       <input
         hidden
         type="file"
@@ -381,50 +395,13 @@ export function Console({
           e.target.value = "";
         }}
       />
-      {menu && (
-        <Modal title="Menú de operación" onClose={() => setMenu(false)}>
-          <nav className="mobile-links">{navButtons}</nav>
-        </Modal>
-      )}
-      {panel === "directory" && (
-        <Directory
-          people={people}
-          editable={dispatcher}
-          onSaved={refreshPeople}
-          onClose={() => setPanel(null)}
-        />
-      )}
-      {panel === "audit" && (
-        <Modal
-          title="Bitácora de operaciones"
-          wide
-          onClose={() => setPanel(null)}
-        >
-          <div className="modal-content">
-            <History entries={audit} />
-          </div>
-        </Modal>
-      )}
-      {panel === "reports" && (
-        <Reports ids={marked} onClose={() => setPanel(null)} />
-      )}
-      {panel === "settings" && (
+      {settings && (
         <Settings
-          onClose={() => setPanel(null)}
+          onClose={() => setSettings(false)}
           onChange={() => {
             void act(refreshConfig);
             reload();
           }}
-        />
-      )}
-      {panel === "guard" && (
-        <Guard
-          data={guard.data}
-          user={user}
-          onClose={() => setPanel(null)}
-          onOpen={openAlert}
-          onFollow={setFollow}
-          onUpdate={reload}
         />
       )}
       {detail && config && (
@@ -433,6 +410,7 @@ export function Console({
           record={detail.record}
           user={user}
           config={config}
+          people={people}
           initialDoc={detail.kind}
           initialTab={detail.tab}
           onSaved={saved}

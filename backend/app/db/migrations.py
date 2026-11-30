@@ -60,6 +60,9 @@ def migrate(engine) -> list[str]:
                             table.indexes.discard(index)
                         changes.append(f"indice:{name}")
         settings = SystemSetting.__table__
+        window_key = "dias_ventana_sin_plazo_reciente"
+        if not conn.scalar(select(settings.c.key).where(settings.c.key == window_key)):
+            conn.execute(settings.insert().values(key=window_key, value="15"))
         if not conn.scalar(select(settings.c.key).where(settings.c.key == "dias_rezago_sin_plazo")):
             conn.execute(settings.insert().values(key="dias_rezago_sin_plazo", value="10"))
         for year in (2026, 2027):

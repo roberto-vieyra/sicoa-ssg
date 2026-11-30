@@ -38,7 +38,6 @@ from backend.app.schemas import (
 )
 from backend.app.services.alerts import list_records
 from backend.app.services.audit import log
-from backend.app.services.calendar import semaphore
 from backend.app.services.calendar_service import load_calendar
 from backend.app.services.directory import canonical_name, normalize
 from backend.app.services.excel_sync import export_excel, import_excel
@@ -50,7 +49,6 @@ from backend.app.services.operations import (
     serialize,
     validate_patch,
 )
-from backend.app.services.pdf_generator import acuse_entrega_pdf, alertas_pdf, kpis, volante_pdf
 
 Disposition = Literal["inline", "attachment"]
 
@@ -191,7 +189,9 @@ def create_app(settings: Settings | None = None):
         if not person:
             raise HTTPException(404, "Funcionario no encontrado.")
         changes = body.model_dump(exclude_unset=True, exclude={"version"})
-        if not changes or any(value is None for value in changes.values()):
+        if not changes or any(
+            value is None and key != "correo_electronico" for key, value in changes.items()
+        ):
             raise HTTPException(422, "Se requieren cambios con valores válidos.")
         if "nombre_mostrar" in changes:
             changes["nombre_mostrar"] = canonical_name(changes["nombre_mostrar"])
@@ -227,7 +227,14 @@ def create_app(settings: Settings | None = None):
         query = scoped_query(user)
         if area:
             query = query.where(Oficio.area_asignada == area)
-        if estado:
+        if estado == "por_atender":
+            query = query.where(
+                Oficio.requiere_respuesta.is_(True),
+                Oficio.estatus_atencion.not_in(["ATENDIDO", "CANCELADO"]),
+            )
+        elif estado == "informativos_cc":
+            query = query.where(Oficio.naturaleza == "CC", Oficio.requiere_respuesta.is_(False))
+        elif estado:
             query = query.where(Oficio.estatus_atencion == estado)
         if nivel_riesgo:
             query = query.where(Oficio.nivel_riesgo == nivel_riesgo)
@@ -257,22 +264,6 @@ def create_app(settings: Settings | None = None):
             "total": total,
             "page": page,
             "page_size": page_size,
-        }
-
-    @app.get("/api/reportes/resumen")
-    def summary(user=Depends(current_user), db=Depends(get_db)):
-        items = list(db.scalars(scoped_query(user)))
-        reference = config.today()
-        statuses = [semaphore(r, reference, load_calendar(db))["codigo"] for r in items]
-        return {
-            "total": len(items),
-            "vencidos": statuses.count("ROJO_VENCIDO"),
-            "por_vencer": statuses.count("AMBAR_CRITICO_48H"),
-            "en_tiempo": statuses.count("VERDE_EN_TIEMPO"),
-            "atendidos": statuses.count("AZUL_ATENDIDO"),
-            "informativos": statuses.count("GRIS_INFORMATIVO"),
-            "gerencias": kpis(items),
-            "fecha_referencia": reference,
         }
 
     @app.post("/api/oficios/import-excel")
@@ -570,54 +561,6 @@ def create_app(settings: Settings | None = None):
             filename=name or "documento.pdf",
             content_disposition_type=disposition,
             headers={"Cache-Control": "no-store"},
-        )
-
-    @app.get("/api/oficios/{record_id}/volante-pdf")
-    def volante(
-        record_id: int,
-        disposition: Disposition = "inline",
-        user=Depends(current_user),
-        db=Depends(get_db),
-    ):
-        record = get_record(db, record_id, user)
-        return download(
-            volante_pdf(record, config.today(), load_calendar(db)),
-            f"volante-{record.folio_ssg}.pdf",
-            disposition=disposition,
-        )
-
-    @app.get("/api/reportes/alertas-pdf")
-    def alerts(disposition: Disposition = "inline", user=Depends(current_user), db=Depends(get_db)):
-        return download(
-            alertas_pdf(list(db.scalars(scoped_query(user))), config.today(), load_calendar(db)),
-            "alertas-ssg.pdf",
-            disposition=disposition,
-        )
-
-    @app.get("/api/reportes/acuse-entrega-pdf")
-    def delivery(
-        ids: str = "",
-        offset: int = Query(0, ge=0),
-        disposition: Disposition = "inline",
-        user=Depends(current_user),
-        db=Depends(get_db),
-    ):
-        query = scoped_query(user).order_by(Oficio.id)
-        if ids:
-            try:
-                selected = [int(value) for value in ids.split(",")]
-            except ValueError as error:
-                raise HTTPException(
-                    422, "Los identificadores deben ser enteros separados por comas."
-                ) from error
-            query = query.where(Oficio.id.in_(selected))
-        else:
-            query = query.where(Oficio.estatus_atencion.not_in(["ATENDIDO", "CANCELADO"]))
-        items = list(db.scalars(query))[offset:]
-        return download(
-            acuse_entrega_pdf(items, config.today()),
-            "acuse-entrega-ssg.pdf",
-            disposition=disposition,
         )
 
     @app.get("/api/oficios/{record_id}/historial")

@@ -117,21 +117,48 @@ def summarize(records, reference, calendar, areas, detail=True):
         "brecha_documental_entrada",
         "brecha_documental_acuse",
         "total_urgentes_campana",
+        "proximos_48h",
+        "sin_plazo_recientes",
+        "rezago_historico",
+        "contador_por_vencer",
     ]
     totals = dict.fromkeys(keys, 0)
     groups = {area: dict.fromkeys(keys, 0) for area in areas}
     alerts, gaps = [], []
+    sections = {
+        name: [] for name in ("vencidos", "proximos_48h", "sin_plazo_recientes", "rezago_historico")
+    }
     for record in records:
         state = semaphore(record, reference, calendar)
         code = state["codigo"]
         flags = document_flags(record)
         active = not snoozed(record, reference)
+        section = {"ROJO_VENCIDO": "vencidos", "AMBAR_CRITICO_48H": "proximos_48h"}.get(code)
+        if (
+            record.naturaleza == "ORIGINAL"
+            and record.requiere_respuesta
+            and record.estatus_atencion not in {"ATENDIDO", "CANCELADO"}
+            and not record.fecha_limite_respuesta
+            and (record.fecha_recepcion is None or record.fecha_recepcion <= reference)
+        ):
+            age = state["dias_habiles_desde_recepcion"]
+            section = (
+                "sin_plazo_recientes"
+                if age is not None and 0 <= age <= calendar.recent_days
+                else "rezago_historico"
+            )
+        dated = section in {"vencidos", "proximos_48h"}
+        if section and active and detail:
+            sections[section].append(card(record, state, flags))
         for counts in (totals, groups[record.area_asignada]):
             counts["total"] += 1
             counts[CATEGORIES[code]] += 1
             counts["brecha_documental_entrada"] += flags["falta_pdf_entrada"]
             counts["brecha_documental_acuse"] += flags["falta_acuse_respuesta"]
-            counts["total_urgentes_campana"] += code in URGENT and active
+            counts["total_urgentes_campana"] += dated and active
+            counts["contador_por_vencer"] += dated and active
+            if section and section != "vencidos":
+                counts[section] += 1
         if detail:
             if active and (code in URGENT or code == "REZAGO_SIN_PLAZO"):
                 alerts.append((priority_key(record, code), card(record, state, flags)))
@@ -139,6 +166,17 @@ def summarize(records, reference, calendar, areas, detail=True):
                 gaps.append(card(record, state, flags))
     return {
         **totals,
+        "grupos": {
+            key: sorted(
+                rows,
+                key=lambda r: (
+                    r["fecha_limite_respuesta"] or date.max,
+                    {"CRITICO": 0, "ALTO": 1, "ESTANDAR": 2}[r["nivel_riesgo"]],
+                    r["id"],
+                ),
+            )
+            for key, rows in sections.items()
+        },
         "agrupado_por_area": groups,
         "alertas_activas": [v for _, v in sorted(alerts)],
         "brechas": gaps,
@@ -163,7 +201,7 @@ def list_records(db, query, *, reference, calendar, q, semaforo, doc_status, sor
         state = semaphore(record, reference, calendar)
         code = state["codigo"]
         if semaforo == "urgentes":
-            if code not in URGENT or snoozed(record, reference):
+            if code not in {"ROJO_VENCIDO", "AMBAR_CRITICO_48H"} or snoozed(record, reference):
                 continue
         elif semaforo and semaforo not in {code, CATEGORIES[code], "todos"}:
             continue

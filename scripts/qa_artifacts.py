@@ -16,7 +16,6 @@ from backend.app.db.session import make_engine, session_factory
 from backend.app.main import bootstrap, create_app
 from backend.app.services.calendar_service import load_calendar
 from backend.app.services.excel_sync import export_excel
-from backend.app.services.pdf_generator import acuse_entrega_pdf, alertas_pdf, volante_pdf
 
 
 def main():
@@ -52,9 +51,6 @@ def main():
                 records = list(db.scalars(select(Oficio).order_by(Oficio.id)))
                 reference = settings.today()
                 calendar = load_calendar(db)
-                (out / "volante.pdf").write_bytes(volante_pdf(records[-1], reference, calendar))
-                (out / "alertas.pdf").write_bytes(alertas_pdf(records, reference, calendar))
-                (out / "entrega.pdf").write_bytes(acuse_entrega_pdf(records, reference))
                 (out / "correspondencia.xlsx").write_bytes(
                     export_excel(records, reference, calendar)
                 )

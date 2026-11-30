@@ -66,8 +66,12 @@ export async function fetchPdf(path: string, signal?: AbortSignal) {
   const result = await response(path, { signal });
   return result.blob();
 }
-export async function download(path: string, name: string) {
-  const result = await response(path);
+export async function download(
+  path: string,
+  name: string,
+  options: RequestInit = {},
+) {
+  const result = await response(path, options);
   const url = URL.createObjectURL(await result.blob());
   const anchor = document.createElement("a");
   anchor.href = url;

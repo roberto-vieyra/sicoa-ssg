@@ -41,7 +41,7 @@ La siembra crea únicamente las cuentas ausentes. No cambia contraseñas ni role
 | gsa | GerenciaGSA2026! | Responsable_Area | GSA |
 | auditor | Auditor2026! | Auditor | Consulta |
 
-Administrador y Oficialía registran, importan, turnan, editan y cargan documentos. Los responsables consultan y atienden exclusivamente su área. Auditor consulta y exporta, sin modificar datos. La bitácora general está disponible para Administrador y Auditor. Todas las lecturas de documentos, reportes y expedientes respetan el mismo alcance por área.
+Administrador y Oficialía registran, importan, turnan, editan y cargan documentos. Los responsables consultan y atienden exclusivamente su área. Auditor consulta y exporta, sin modificar datos. La aplicación registra los cambios en su auditoría interna. Las consultas de expedientes, documentos y vencimientos respetan el alcance de cada cuenta.
 
 Contraseñas almacenadas con Argon2; JWT firmado con HS256, emisor, audiencia y vencimiento. La clave JWT se toma de `JWT_SECRET` o se genera una sola vez en `data/.jwt_secret`. Preserve ese archivo junto con los datos. El token del navegador vive en `sessionStorage` y se elimina al cerrar sesión.
 
@@ -73,15 +73,11 @@ El reporte de cada importación queda en `import_batches` y es consultable en `/
 
 ## Bandeja y seguimiento
 
-Use **Ctrl+K** para buscar por folio, número, asunto, persona u observaciones. La búsqueda admite texto sin acentos y se combina con área, riesgo, situación documental, naturaleza y fechas de recepción. Seleccione una fila para abrir su expediente. En escritorio puede leer el PDF mientras registra la respuesta y el acuse. En móvil use **Datos** y **Documento**. La carga admite un PDF de hasta 20 MB, también durante el alta.
+En **Oficios**, use Ctrl+K para buscar y Esc para limpiar. El expediente permite leer el PDF de entrada, editar el plazo y registrar la respuesta con su acuse. En móvil use las pestañas Documento y Detalles.
 
-La campana reúne oficios vencidos, plazos de hasta dos días hábiles y oficios críticos que requieren definir plazo. Los contadores por categoría incluyen las alertas pospuestas. La campana las vuelve a contar en su fecha de reactivación. La guardia muestra por separado el rezago sin plazo y las brechas de PDF. La bandeja consulta el resumen cada 60 segundos mientras la pestaña está visible. Un nuevo turno crítico o de 24 horas hacia el área de la cuenta abre un aviso con acceso al expediente.
+**Por vencer** cuenta los vencidos y los vencimientos de hasta dos días hábiles. Las alertas pospuestas vuelven en la fecha de reactivación. Los originales sin plazo aparecen en un grupo reciente o en el archivo histórico según la ventana configurable de 15 días hábiles.
 
-El riesgo se calcula con el número de oficio, el firmante, su cargo y el asunto. OIC, UJ, DCI, Contraloría, el órgano interno de control, SHCP, Secretaría de Hacienda y Director General determinan riesgo crítico. Auditoría, urgente, 24 HR, requerimiento, seguros, litigio, INSUS y SEDENA indican riesgo alto. El resto se clasifica como estándar. La ficha identifica si el operador fijó el riesgo manualmente.
-
-En **Guardia del día**, filtre por área o analista para copiar un recordatorio de vencidos y próximos vencimientos. Generarlo registra fecha, contador y evento de auditoría en una transacción. Auditor obtiene una vista de lectura. El operador elige el medio de envío. Si el navegador restringe el portapapeles, la consola conserva el texto para selección manual.
-
-En **Configuración**, Administración puede modificar los inhábiles y el umbral de rezago, inicialmente 10 días hábiles. La instalación siembra siete fechas recurrentes en 2026 y siete en 2027. Las modificaciones posteriores se conservan al reiniciar. Los plazos de captura se cuentan desde la recepción y los asignados en la guardia se cuentan desde el día de la asignación. [Días de descanso obligatorio, PROFEDET](https://www.gob.mx/profedet/articulos/sabes-cuales-son-los-dias-de-descanso-obligatorio-para-este-2026?idiom=es)
+En **Directorio**, Administración y Oficialía pueden configurar los destinatarios de Outlook por área. **Enviar por Outlook** descarga un borrador editable con el PDF disponible. El operador revisa destinatarios y firma antes de enviar. **Agendar** genera una cita a las 09:00 de Ciudad de México con aviso el día anterior. El menú superior incluye Excel, calendario de inhábiles y ajustes.
 
 ## Concurrencia y persistencia
 
@@ -99,17 +95,9 @@ No use `-ForceSqlite` con esa configuración. El cambio de URL selecciona el mot
 
 El cliente HTTP saliente central está en `backend/app/core/http_client.py`: `ssl.create_default_context()`, `trust_env=True`, HTTP/2 desactivado y tiempos 3/6/6/3 segundos. La CA corporativa debe estar en el almacén de confianza del sistema o en `SSL_CERT_FILE`/`SSL_CERT_DIR`. Referencias: [HTTPX y SSL](https://www.python-httpx.org/advanced/ssl/), [variables de entorno HTTPX](https://www.python-httpx.org/environment_variables/).
 
-## PDFs y Excel
+## Documentos y Excel
 
-Los tres generadores verifican exactamente una página con MediaBox y CropBox Carta, sin rotación:
-
-| Documento | Endpoint | Medidas |
-|---|---|---|
-| Volante de turno | `/api/oficios/{id}/volante-pdf` | 612 × 792 pt |
-| Semáforo ejecutivo | `/api/reportes/alertas-pdf` | 792 × 612 pt |
-| Hoja de entrega | `/api/reportes/acuse-entrega-pdf?ids=1,2,3` | 792 × 612 pt |
-
-El ejecutivo muestra hasta 12 pendientes. Ordena primero vencidos, críticos sin plazo y vencimientos a dos días hábiles. Cada fila incluye la banda de riesgo y el reporte indica cuántos expedientes quedaron fuera. El visor usa una copia temporal en memoria obtenida con la sesión autenticada. Los PDF se abren en línea por defecto y admiten `?disposition=attachment` para descarga. La hoja de entrega admite lotes de 10; seleccione los expedientes con las casillas de la bandeja. Para lotes sucesivos la API admite `offset`. Textos que exceden el espacio se identifican con `[...]`; el expediente completo permanece en la aplicación y Excel.
+El expediente muestra el PDF de entrada y el acuse mediante una descarga autenticada. Cuando solo existe la referencia del libro histórico, muestra el nombre de archivo que falta cargar.
 
 La exportación Excel conserva la estructura institucional, tipos fecha, congelación de encabezados, filtro y colores del semáforo al momento del corte. Es un reporte de consulta; el respaldo de la base es la copia íntegra de co-destinatarios, versiones, auditoría, archivos y estados operativos.
 
@@ -139,7 +127,7 @@ $env:E2E_LAN_IP='192.168.1.73'
 npm run test:e2e
 ```
 
-El puerto de prueba predeterminado es 5183 y se puede configurar con `E2E_PORT`. Las capturas, descargas y medidas quedan en `frontend/test-results/`. Para generar por separado los tres PDFs y el Excel con una copia temporal del libro, ejecute `.\.venv\Scripts\python.exe -m scripts.qa_artifacts` desde la raíz. Los archivos quedan en `work/qa/`.
+El puerto de prueba predeterminado es 5183 y se puede configurar con `E2E_PORT`. Las capturas de Oficios, Expediente y Por vencer quedan en `work/qa/`, identificadas por tamaño de pantalla. Playwright guarda los diagnósticos de recorridos fallidos en `frontend/test-results/`. Para generar por separado el Excel con una copia temporal del libro, ejecute `.\.venv\Scripts\python.exe -m scripts.qa_artifacts` desde la raíz. Los archivos quedan en `work/qa/`.
 
 ### Resultado de la Fase 1
 
@@ -156,6 +144,12 @@ El 26 de noviembre de 2026, la migración conservó los valores de las siete tab
 Pasaron 44 pruebas en SQLite y las mismas 44 en PostgreSQL 18.6. En la interfaz pasaron 17 pruebas de Vitest, cuatro del modelo y los recorridos de Chromium sobre HTTP en la LAN. La bandeja mostró nueve filas completas en 1440 × 900 y ocho en 390 × 844, con ancho y alto del documento iguales a los del viewport. Las comprobaciones de accesibilidad abarcaron el acceso, la bandeja, la captura, los controles del visor y la guardia.
 
 Se verificó el arranque en 5175 mientras otro servicio de prueba seguía respondiendo en 5173. Los recorridos de registro, documentos, atención y recordatorios se ejecutaron en bases temporales.
+
+### Resultado de la Fase 3
+
+El Estudio Documental se validó en Chromium a 1440 × 900 y 390 × 844. Los recorridos comprobaron las cuatro vistas, el filtro de área, la carga y previsualización de un PDF, la edición del plazo, la configuración del correo de GAI y las descargas de Outlook. Axe completó sus comprobaciones sobre los controles de la aplicación en ambos tamaños.
+
+Pasaron 47 pruebas del backend en SQLite y 47 en PostgreSQL, 19 pruebas de la interfaz y cuatro del modelo. La comparación con el respaldo previo a la migración confirmó los datos preexistentes de las nueve tablas, los 962 oficios y el siguiente folio `SSG963`. Las pruebas verificaron el contenido MIME, los bytes del PDF adjunto y la alarma de calendario. La cuenta y la firma que aplica Outlook dependen de la instalación del operador.
 
 ## Estructura
 

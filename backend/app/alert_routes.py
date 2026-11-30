@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
 from sqlalchemy import select
 
-from backend.app.core.security import current_user, get_db, require_writer
-from backend.app.db.models import DiaInhabil, Oficio, SystemSetting, utcnow
-from backend.app.schemas import AreaKey, InputModel
+from backend.app.core.security import current_user, get_db, require_dispatcher, require_writer
+from backend.app.db.models import Area, DiaInhabil, Oficio, SystemSetting, utcnow
+from backend.app.schemas import AreaKey, Email, InputModel
+from backend.app.services import outlook_service as outlook
 from backend.app.services.alerts import (
     AREAS,
     RISK_LABEL,
@@ -39,7 +40,8 @@ class HolidayPatch(InputModel):
 
 
 class Threshold(InputModel):
-    dias_rezago_sin_plazo: int = Field(ge=1, le=365)
+    dias_rezago_sin_plazo: int | None = Field(None, ge=1, le=365)
+    dias_ventana_sin_plazo_reciente: int | None = Field(None, ge=1, le=365)
 
 
 class Assignment(InputModel):
@@ -112,16 +114,20 @@ def delete_holiday(day_id: int, user=Depends(admin), db=Depends(get_db)):
 
 @router.get("/config/alertas")
 def settings(user=Depends(admin), db=Depends(get_db)):
-    return {"dias_rezago_sin_plazo": load_calendar(db).backlog_days}
+    return {
+        "dias_rezago_sin_plazo": load_calendar(db).backlog_days,
+        "dias_ventana_sin_plazo_reciente": load_calendar(db).recent_days,
+    }
 
 
 @router.patch("/config/alertas")
 def change_threshold(body: Threshold, user=Depends(admin), db=Depends(get_db)):
-    setting = db.get(SystemSetting, "dias_rezago_sin_plazo")
-    before = snapshot(setting)
-    setting.value = str(body.dias_rezago_sin_plazo)
-    db.flush()
-    log(db, user.username, setting, "EDICION", before=before)
+    for key, value in body.model_dump(exclude_none=True).items():
+        setting = db.get(SystemSetting, key)
+        before = snapshot(setting)
+        setting.value = str(value)
+        db.flush()
+        log(db, user.username, setting, "EDICION", before=before)
     db.commit()
     return body
 
@@ -179,7 +185,14 @@ def postpone(
     calendar = load_calendar(db)
     if body.version != record.version:
         conflict(db, Oficio, record.id, today)
-    if semaphore(record, today, calendar)["codigo"] not in URGENT | {"REZAGO_SIN_PLAZO"}:
+    if (
+        not record.requiere_respuesta
+        or record.estatus_atencion in {"ATENDIDO", "CANCELADO"}
+        or (
+            record.fecha_limite_respuesta
+            and semaphore(record, today, calendar)["codigo"] not in URGENT
+        )
+    ):
         raise HTTPException(422, "Este oficio no tiene una alerta de seguimiento.")
     until = add_business_days(today, body.dias_habiles, calendar.holidays)
     mutate(
@@ -195,6 +208,138 @@ def postpone(
     return serialize(record, today)
 
 
+class CloseTracking(InputModel):
+    version: int = Field(ge=1)
+    accion: Literal["CC", "ARCHIVAR"]
+
+
+@router.post("/oficios/{record_id}/sin-seguimiento")
+def close_tracking(
+    record_id: int,
+    body: CloseTracking,
+    request: Request,
+    user=Depends(current_user),
+    db=Depends(get_db),
+):
+    record = get_record(db, record_id, user)
+    require_dispatcher(user)
+    today = request.app.state.settings.today()
+    if record.version != body.version:
+        conflict(db, Oficio, record_id, today)
+    if (
+        record.naturaleza != "ORIGINAL"
+        or not record.requiere_respuesta
+        or record.fecha_limite_respuesta
+        or record.estatus_atencion in {"ATENDIDO", "CANCELADO"}
+    ):
+        raise HTTPException(422, "Esta acción requiere un original activo sin plazo.")
+    changes = {
+        "requiere_respuesta": False,
+        "estatus_atencion": "CANCELADO",
+        "plazo_tipo": "SIN_PLAZO",
+        "plazo_dias_habiles": None,
+    }
+    if body.accion == "CC":
+        changes.update(naturaleza="CC", estatus_atencion="CONOCIMIENTO")
+    mutate(db, record, body.version, changes, user.username, "CIERRE_SEGUIMIENTO", today)
+    db.commit()
+    return serialize(record, today)
+
+
+class AreaPatch(InputModel):
+    correo_principal: Email | None = None
+    correos_cc: str | None = Field(None, max_length=500)
+    titular_nombre: str = Field(default="", max_length=250)
+    analistas_sugeridos_json: list[str] = Field(default_factory=list, max_length=100)
+
+
+@router.get("/areas")
+def areas(user=Depends(current_user), db=Depends(get_db)):
+    return [snapshot(area) for area in db.scalars(select(Area).order_by(Area.id))]
+
+
+@router.patch("/areas/{clave}")
+def edit_area(clave: AreaKey, body: AreaPatch, user=Depends(current_user), db=Depends(get_db)):
+    require_dispatcher(user)
+    area = db.scalar(select(Area).where(Area.clave == clave))
+    if not area:
+        raise HTTPException(404, "Área no encontrada.")
+    before = snapshot(area)
+    values = body.model_dump(exclude_unset=True)
+    if "correos_cc" in values:
+        try:
+            values["correos_cc"] = ";".join(outlook.split_cc(values["correos_cc"])) or None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    for key, value in values.items():
+        setattr(area, key, value)
+    db.flush()
+    log(db, user.username, area, "EDICION", before=before)
+    db.commit()
+    return snapshot(area)
+
+
+def attachment(content, mime, name):
+    return Response(
+        content, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'}
+    )
+
+
+def register_notice(db, user, record, now, today):
+    if user.role != "Auditor":
+        mutate(
+            db,
+            record,
+            record.version,
+            {"ultimo_recordatorio_at": now, "recordatorios_count": record.recordatorios_count + 1},
+            user.username,
+            "BORRADOR_OUTLOOK",
+            today,
+        )
+
+
+@router.post("/oficios/{record_id}/outlook-turno-eml")
+def turn_draft(record_id: int, request: Request, user=Depends(current_user), db=Depends(get_db)):
+    record = get_record(db, record_id, user)
+    config = request.app.state.settings
+    today = config.today()
+    state = semaphore(record, today, load_calendar(db))
+    to, cc = outlook.recipients(db, [record.area_asignada])
+    subject = f"[SICOA · {record.folio_ssg}] Turno de oficio {record.numero_oficio}"
+    if state["codigo"] in {"AMBAR_CRITICO_48H", "ROJO_VENCIDO"}:
+        subject += " · URGENTE"
+    lines = [
+        f"Turno a {record.area_asignada} · {record.folio_ssg}",
+        f"Oficio {record.numero_oficio}",
+        f"Firmante: {record.firmante_nombre}",
+        f"Dirigido a: {record.dirigido_nombre}",
+        record.asunto,
+        f"Fecha límite: {record.fecha_limite_respuesta or 'Sin plazo'}",
+        f"Estatus: {state['etiqueta']}",
+    ]
+    data = outlook.draft(to, cc, subject, lines, outlook.entry_attachment(record, config.data_dir))
+    register_notice(db, user, record, utcnow(), today)
+    db.commit()
+    return attachment(data, "message/rfc822", f"Turno-{record.folio_ssg}.eml")
+
+
+@router.get("/oficios/{record_id}/calendario-ics")
+def event(record_id: int, request: Request, user=Depends(current_user), db=Depends(get_db)):
+    record = get_record(db, record_id, user)
+    day = record.fecha_limite_respuesta
+    if not day:
+        if not record.fecha_recepcion:
+            raise HTTPException(422, "Capture la fecha de recepción o de vencimiento para agendar.")
+        day = add_business_days(record.fecha_recepcion, 1, load_calendar(db).holidays)
+    to, _ = outlook.recipients(db, [record.area_asignada])
+    return attachment(
+        outlook.calendar_event(record, day, to),
+        "text/calendar; charset=utf-8",
+        f"Vencimiento-{record.folio_ssg}.ics",
+    )
+
+
+@router.post("/alertas/outlook-recordatorio-eml")
 @router.post("/alertas/recordatorio-express")
 def reminder(body: Reminder, request: Request, user=Depends(current_user), db=Depends(get_db)):
     if user.role == "Responsable_Area" and body.area and body.area != user.area:
@@ -222,20 +367,9 @@ def reminder(body: Reminder, request: Request, user=Depends(current_user), db=De
             continue
         if body.responsable and fold(body.responsable) not in fold(record.responsables_detalle):
             continue
-        selected.append((priority_key(record, state["codigo"]), record, state["etiqueta"]))
-        if user.role != "Auditor":
-            mutate(
-                db,
-                record,
-                record.version,
-                {
-                    "ultimo_recordatorio_at": now,
-                    "recordatorios_count": record.recordatorios_count + 1,
-                },
-                user.username,
-                "RECORDATORIO_ENVIADO",
-                today,
-            )
+        label = state["etiqueta"] + f" · {abs(state['dias_habiles'])} días hábiles"
+        selected.append((priority_key(record, state["codigo"]), record, label))
+        register_notice(db, user, record, now, today)
     selected.sort(key=lambda row: row[0])
     lines = [
         f"Seguimiento de correspondencia · {today:%d/%m/%Y}",
@@ -252,8 +386,21 @@ def reminder(body: Reminder, request: Request, user=Depends(current_user), db=De
         lines.append(
             "Sin oficios vencidos o con vencimiento en los próximos dos días hábiles para esta selección."
         )
+    scope = body.area or (user.area if user.role == "Responsable_Area" else None)
+    to, cc = outlook.recipients(db, [scope] if scope else [r.area_asignada for _, r, _ in selected])
+    subject = f"[SICOA · {scope or 'Todas las áreas'}] Recordatorio de oficios por vencer ({today:%d/%m/%Y})"
+    body_text = "\n".join(lines)
+    if request.url.path.endswith("-eml"):
+        data = outlook.draft(to, cc, subject, lines)
+        db.commit()
+        return attachment(data, "message/rfc822", f"Recordatorio-{scope or 'SSG'}.eml")
     db.commit()
     return {
+        "to": to,
+        "cc": cc,
+        "subject": subject,
+        "body_text": body_text,
+        "mailto_url": outlook.quick_link(to, cc, subject, body_text),
         "texto": "\n".join(lines),
         "incluidos": len(selected),
         "oficio_ids": [r.id for _, r, _ in selected],

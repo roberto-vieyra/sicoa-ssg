@@ -25,6 +25,7 @@ class User(Base):
 
 class Funcionario(Base):
     __tablename__ = "funcionarios_directorio"
+    correo_electronico: Mapped[str | None] = mapped_column(String(200))
     id: Mapped[int] = mapped_column(primary_key=True)
     nombre_normalizado: Mapped[str] = mapped_column(String(250), unique=True, index=True)
     nombre_mostrar: Mapped[str] = mapped_column(String(250), default="", server_default="")
@@ -41,6 +42,8 @@ class Funcionario(Base):
 
 class Area(Base):
     __tablename__ = "areas_responsables"
+    correo_principal: Mapped[str | None] = mapped_column(String(200))
+    correos_cc: Mapped[str | None] = mapped_column(String(500))
     id: Mapped[int] = mapped_column(primary_key=True)
     clave: Mapped[str] = mapped_column(String(10), unique=True)
     nombre: Mapped[str] = mapped_column(String(200), default="", server_default="")

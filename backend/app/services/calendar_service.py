@@ -10,14 +10,18 @@ from backend.app.db.models import DiaInhabil, SystemSetting
 class BusinessCalendar:
     holidays: frozenset[date] = frozenset()
     backlog_days: int = 10
+    recent_days: int = 15
 
 
 def load_calendar(db):
     if "business_calendar" not in db.info:
         holidays = db.scalars(select(DiaInhabil.fecha).where(DiaInhabil.activo.is_(True)))
         setting = db.get(SystemSetting, "dias_rezago_sin_plazo")
+        recent = db.get(SystemSetting, "dias_ventana_sin_plazo_reciente")
         db.info["business_calendar"] = BusinessCalendar(
-            frozenset(holidays), int(setting.value) if setting else 10
+            frozenset(holidays),
+            int(setting.value) if setting else 10,
+            int(recent.value) if recent else 15,
         )
     return db.info["business_calendar"]
 

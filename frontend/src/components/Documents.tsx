@@ -134,7 +134,7 @@ export function PdfView({
         {url && (
           <div className="pdf-actions">
             <a href={url} target="_blank" rel="noopener noreferrer">
-              Abrir en pestaña
+              Abrir aparte
             </a>
             <button
               type="button"

@@ -1,9 +1,10 @@
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from backend.app.services.calendar import PLAZOS, add_business_days
+from backend.app.services.outlook_service import mailbox
 
 Risk = Literal["CRITICO", "ALTO", "ESTANDAR"]
 AreaKey = Literal["SSG", "GAI", "GSA", "DRM", "SA"]
@@ -112,7 +113,11 @@ class OficioPatch(InputModel):
     fecha_atencion: date | None = None
 
 
+Email = Annotated[str, Field(max_length=200), AfterValidator(mailbox)]
+
+
 class FuncionarioInput(InputModel):
+    correo_electronico: Email | None = None
     nombre_mostrar: str = Field(min_length=1, max_length=250)
     cargo: str = Field(default="", max_length=500)
     dependencia_unidad: str = Field(default="", max_length=500)
@@ -122,6 +127,7 @@ class FuncionarioInput(InputModel):
 
 
 class FuncionarioPatch(InputModel):
+    correo_electronico: Email | None = None
     version: int = Field(ge=1)
     nombre_mostrar: str | None = Field(default=None, min_length=1, max_length=250)
     cargo: str | None = Field(default=None, max_length=500)

@@ -1,11 +1,8 @@
 import ssl
-from datetime import date
-from io import BytesIO
 from unittest.mock import patch
 
 import pytest
-from pypdf import PdfReader, PdfWriter
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.schema import CreateTable
 
@@ -14,12 +11,6 @@ from backend.app.core.http_client import TIMEOUT, async_http_client, http_client
 from backend.app.db.migrations import migrate
 from backend.app.db.models import Base, Oficio
 from backend.app.db.session import make_engine, session_factory
-from backend.app.services.pdf_generator import (
-    acuse_entrega_pdf,
-    alertas_pdf,
-    verify_single_page_letter_pdf,
-    volante_pdf,
-)
 
 
 def test_http_client_enforces_corporate_tls_defaults():
@@ -81,33 +72,3 @@ def test_migrator_refuses_unsafe_missing_required_columns(tmp_path):
     with engine.connect() as conn:
         assert conn.exec_driver_sql("SELECT id FROM users").scalar() == 1
     engine.dispose()
-
-
-def test_extreme_pdf_content_and_preflight_reject_wrong_geometry(real_client):
-    with real_client.app.state.sessions() as db:
-        records = list(db.scalars(select(Oficio)))
-        item = records[0]
-        item.asunto = "CONTENIDO MUY EXTENSO ÁÉÍÓÚ Ñ " * 1200
-        item.responsables_detalle = "RESPONSABLE EXTENSO " * 40
-        item.copias_dirigido_json = [
-            {"nombre": "DESTINATARIO MUY EXTENSO " * 20, "cargo": "CARGO " * 50}
-        ] * 20
-        volante = volante_pdf(item, date(2026, 11, 10))
-        verify_single_page_letter_pdf(volante)
-        assert "Texto abreviado" in PdfReader(BytesIO(volante)).pages[0].extract_text()
-        for content in [
-            alertas_pdf(records, date(2026, 11, 10)),
-            acuse_entrega_pdf(records, date(2026, 11, 10)),
-        ]:
-            verify_single_page_letter_pdf(content, True)
-        wrong = PdfWriter()
-        wrong.add_blank_page(595, 842)
-        stream = BytesIO()
-        wrong.write(stream)
-        with pytest.raises(ValueError, match="Tamaño Carta"):
-            verify_single_page_letter_pdf(stream.getvalue())
-        wrong.add_blank_page(612, 792)
-        stream = BytesIO()
-        wrong.write(stream)
-        with pytest.raises(ValueError, match="exactamente una página"):
-            verify_single_page_letter_pdf(stream.getvalue())

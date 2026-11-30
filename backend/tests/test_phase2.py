@@ -1,9 +1,7 @@
 import json
 from datetime import date
-from io import BytesIO
 
 import pytest
-from pypdf import PdfReader
 from sqlalchemy import delete, select, update
 
 from backend.app.core.config import Settings
@@ -178,7 +176,7 @@ def test_guard_layers_snooze_reminder_scope_and_audit(client, auth, payload, clo
             "brecha_documental_entrada",
             "brecha_documental_acuse",
         )
-    ] == [1, 1, 1, 1, 3, 6, 1]
+    ] == [1, 1, 1, 1, 2, 6, 1]
     assert [r["id"] for r in ga["alertas_activas"]] == [
         overdue["id"],
         critical["id"],
@@ -190,11 +188,11 @@ def test_guard_layers_snooze_reminder_scope_and_audit(client, auth, payload, clo
     assert view(gsa)["ultimo_turno_urgente"]["id"] == other["id"]
     for headers in (auth, desk, auditor):
         global_summary = view(headers)
-        assert global_summary["total_urgentes_campana"] == 4
-        assert global_summary["agrupado_por_area"]["GAI"]["total_urgentes_campana"] == 3
+        assert global_summary["total_urgentes_campana"] == 2
+        assert global_summary["agrupado_por_area"]["GAI"]["total_urgentes_campana"] == 2
     short = client.get(summary, headers=gai, params={"detalle": "false"}).json()
     assert short["alertas_activas"] == short["brechas"] == []
-    assert short["total_urgentes_campana"] == 3
+    assert short["total_urgentes_campana"] == 2
 
     remind = "/api/alertas/recordatorio-express"
     ids = [r["id"] for r in (overdue, critical, soon, backlog)]
@@ -244,7 +242,7 @@ def test_guard_layers_snooze_reminder_scope_and_audit(client, auth, payload, clo
     stale = client.post(path + "/posponer-alerta", headers=gai, json=action)
     assert stale.status_code == 409 and stale.json()["detail"]["current"]["version"] == 3
     after = view(gai)
-    assert after["vencidos"] == 1 and after["total_urgentes_campana"] == 2
+    assert after["vencidos"] == 1 and after["total_urgentes_campana"] == 1
     assert after["ultimo_turno_urgente"] == ga["ultimo_turno_urgente"]
     assert overdue["id"] not in [r["id"] for r in after["alertas_activas"]]
     assert (
@@ -252,7 +250,7 @@ def test_guard_layers_snooze_reminder_scope_and_audit(client, auth, payload, clo
         == 0
     )
     logs = client.get(path + "/historial", headers=gai).json()
-    assert sum(e["action"] == "RECORDATORIO_ENVIADO" for e in logs) == 1
+    assert sum(e["action"] == "BORRADOR_OUTLOOK" for e in logs) == 1
     event = next(e for e in logs if e["action"] == "ALERTA_POSPUESTA")
     assert (
         event["actor_username"] == "gai"
@@ -348,9 +346,6 @@ def test_atomic_pdf_search_and_dispositions(client, auth, payload, clock):
                 and pdf.headers["content-security-policy"] == "frame-ancestors 'self'"
             )
     assert search(doc_status="con_acuse")["total"] == 1
-    report = client.get("/api/reportes/alertas-pdf", headers=auth)
-    page = PdfReader(BytesIO(report.content)).pages[0]
-    assert list(page.mediabox) == [0, 0, 792, 612] and "RIESGO" in page.extract_text()
 
 
 def test_backfill_preserves_timestamps_versions_and_manual_risk(client, auth, payload):

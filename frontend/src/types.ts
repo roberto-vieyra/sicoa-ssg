@@ -23,6 +23,7 @@ export type User = {
   display_name: string;
 };
 export type Person = {
+  correo_electronico?: string | null;
   id: number;
   nombre_normalizado: string;
   nombre_mostrar: string;
@@ -34,6 +35,8 @@ export type Person = {
   version: number;
 };
 export type Area = {
+  correo_principal?: string | null;
+  correos_cc?: string | null;
   clave: string;
   nombre: string;
   titular_nombre: string;
@@ -135,6 +138,8 @@ export type Turn = {
   timestamp: string;
 };
 export type AlertSummary = AlertCounts & {
+  grupos: Record<string, AlertCard[]>;
+  contador_por_vencer: number;
   fecha_referencia: string;
   agrupado_por_area: Record<string, AlertCounts>;
   alertas_activas: AlertCard[];
@@ -147,7 +152,7 @@ export type Holiday = {
   descripcion: string;
   activo: boolean;
 };
-export type DocKind = "entrada" | "acuse" | "volante";
+export type DocKind = "entrada" | "acuse";
 export type Audit = {
   id: number;
   actor_username: string;

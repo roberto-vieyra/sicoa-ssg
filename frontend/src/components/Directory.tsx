@@ -1,16 +1,16 @@
 import { useState, type FormEvent } from "react";
 import { api, errorMessage } from "../api";
-import type { Person } from "../types";
-import { Modal } from "./Modal";
+import type { Area, Person } from "../types";
+import { formatReadableText } from "../utils/editorial";
 export function Directory({
   people,
   editable,
-  onClose,
+  areas,
   onSaved,
 }: {
   people: Person[];
   editable: boolean;
-  onClose: () => void;
+  areas: Area[];
   onSaved: () => Promise<unknown>;
 }) {
   const [search, setSearch] = useState("");
@@ -24,6 +24,7 @@ export function Directory({
     setError("");
     const form = new FormData(event.currentTarget);
     const body = {
+      correo_electronico: form.get("correo_electronico") || null,
       nombre_mostrar: form.get("nombre_mostrar"),
       cargo: form.get("cargo"),
       dependencia_unidad: form.get("dependencia_unidad"),
@@ -45,7 +46,77 @@ export function Directory({
     }
   }
   return (
-    <Modal title="Directorio institucional" onClose={onClose} wide>
+    <section className="scroll-page directory">
+      <div className="page-title">
+        <h1>Directorio</h1>
+      </div>
+      <h2>Áreas y correos de notificación</h2>
+      <div className="area-cards">
+        {areas.map((a) => (
+          <details key={a.clave}>
+            <summary>
+              <strong>{a.clave}</strong>
+              <small>{a.correo_principal || "Sin correo registrado"}</small>
+            </summary>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const f = new FormData(e.currentTarget);
+                setBusy(true);
+                try {
+                  await api("/areas/" + a.clave, {
+                    method: "PATCH",
+                    body: JSON.stringify({
+                      correo_principal: f.get("to") || null,
+                      correos_cc: f.get("cc") || null,
+                      titular_nombre: f.get("titular"),
+                      analistas_sugeridos_json: String(f.get("analistas"))
+                        .split(";")
+                        .map((x) => x.trim())
+                        .filter(Boolean),
+                    }),
+                  });
+                  await onSaved();
+                  setError("");
+                  setSaved("Área " + a.clave + " actualizada.");
+                } catch (err) {
+                  setError(errorMessage(err));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <fieldset disabled={!editable || busy}>
+                <label>
+                  Correo principal (Para)
+                  <input
+                    name="to"
+                    type="email"
+                    defaultValue={a.correo_principal || ""}
+                  />
+                </label>
+                <label>
+                  Correos en copia (CC)
+                  <input name="cc" defaultValue={a.correos_cc || ""} />
+                </label>
+                <label>
+                  Titular
+                  <input name="titular" defaultValue={a.titular_nombre} />
+                </label>
+                <label>
+                  Analistas (separados por punto y coma)
+                  <input
+                    name="analistas"
+                    defaultValue={a.analistas_sugeridos_json.join("; ")}
+                  />
+                </label>
+                {editable && <button>Guardar área</button>}
+              </fieldset>
+            </form>
+          </details>
+        ))}
+      </div>
+      <h2>Funcionarios</h2>
       <div className="modal-content directory-grid">
         <div>
           <label>
@@ -69,8 +140,21 @@ export function Directory({
                   }}
                   aria-pressed={person?.id === item.id}
                 >
-                  <strong>{item.nombre_mostrar}</strong>
-                  <small>{item.cargo}</small>
+                  <b className="initials">
+                    {item.nombre_mostrar
+                      .split(" ")
+                      .filter(Boolean)
+                      .slice(0, 2)
+                      .map((w) => w[0])
+                      .join("")}
+                  </b>
+                  <strong>
+                    {formatReadableText(item.nombre_mostrar, true)}
+                  </strong>
+                  <small>
+                    {formatReadableText(item.cargo)} ·{" "}
+                    {item.prefijo_oficio_frecuente} {item.correo_electronico}
+                  </small>
                 </button>
               ))}
           </div>
@@ -131,6 +215,15 @@ export function Directory({
               readOnly={!editable}
             />
           </label>
+          <label>
+            Correo electrónico
+            <input
+              type="email"
+              name="correo_electronico"
+              defaultValue={person?.correo_electronico || ""}
+              readOnly={!editable}
+            />
+          </label>
           {person && <p className="mono muted">Versión {person.version}</p>}
           {editable && (
             <button className="button primary" disabled={busy}>
@@ -139,6 +232,6 @@ export function Directory({
           )}
         </form>
       </div>
-    </Modal>
+    </section>
   );
 }

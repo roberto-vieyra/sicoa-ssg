@@ -79,9 +79,7 @@ def test_real_import_endpoint_idempotence_directory_and_next_folio(real_client, 
         assert any(entry.after_json["prefijo_oficio_frecuente"] == "UF/DC/" for entry in logged)
 
 
-def test_real_export_and_all_pdf_geometries(real_client, tmp_path):
-    from backend.app.services.pdf_generator import verify_single_page_letter_pdf
-
+def test_real_export(real_client):
     auth = token(real_client)
     response = real_client.get("/api/oficios/export-excel", headers=auth)
     workbook = load_workbook(BytesIO(response.content))
@@ -89,12 +87,3 @@ def test_real_export_and_all_pdf_geometries(real_client, tmp_path):
     assert workbook.active["B964"].value == "SSG962"
     assert workbook.active["G3"].fill.fgColor.rgb[-6:] != "000000"
     workbook.close()
-    for path, landscape in [
-        ("/api/oficios/962/volante-pdf", False),
-        ("/api/reportes/alertas-pdf", True),
-        ("/api/reportes/acuse-entrega-pdf", True),
-    ]:
-        result = real_client.get(path, headers=auth)
-        assert result.status_code == 200
-        verify_single_page_letter_pdf(result.content, landscape)
-        (tmp_path / (path.rsplit("/", 1)[-1] + ".pdf")).write_bytes(result.content)

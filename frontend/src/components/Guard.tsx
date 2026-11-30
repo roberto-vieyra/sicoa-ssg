@@ -1,259 +1,278 @@
 import { useState } from "react";
-import { api, errorMessage } from "../api";
-import type { AlertCard, AlertSummary, User } from "../types";
-import { normalized } from "../model/operations.mjs";
-import { dateLabel } from "../utils/labels";
+import { api, download, errorMessage } from "../api";
+import type { AlertSummary, AlertCard, User } from "../types";
+import { outlookMailto } from "../utils/mailto";
 import { safeCopyToClipboard } from "../utils/clipboard";
-import { Badge } from "./Badge";
-import { RiskTag } from "./Dossier";
-import type { FollowAction } from "./FollowUp";
-import { Modal } from "./Modal";
-
-type GuardProps = {
-  data: AlertSummary | null;
-  user: User;
-  onClose: () => void;
-  onOpen: (
-    id: number,
-    view: "documento" | "atencion",
-    receipt?: boolean,
-  ) => void;
-  onFollow: (action: FollowAction) => void;
-  onUpdate: () => void;
-};
+import { assigned, formatReadableText, status } from "../utils/editorial";
 export function Guard({
   data,
   user,
-  onClose,
   onOpen,
-  onFollow,
   onUpdate,
-}: GuardProps) {
-  const [tab, setTab] = useState("urgentes");
-  const [area, setArea] = useState(
-    user.role === "Responsable_Area" ? user.area : "",
-  );
-  const [analyst, setAnalyst] = useState("");
-  const [limit, setLimit] = useState(25);
-  const [text, setText] = useState("");
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const editable = user.role !== "Auditor";
-  const items =
-    (tab === "brecha" ? data?.brechas : data?.alertas_activas)?.filter(
-      (r) =>
-        (!area || area === r.area_asignada) &&
-        (!analyst ||
-          normalized(r.responsables_detalle).includes(normalized(analyst))) &&
-        (tab === "brecha" ||
-          (r.semaforo.codigo === "REZAGO_SIN_PLAZO") === (tab === "rezago")),
-    ) || [];
-  async function copy() {
+}: {
+  data: AlertSummary | null;
+  user: User;
+  onOpen: (id: number) => void;
+  onUpdate: () => void;
+}) {
+  const areaRestringida = user.role === "Responsable_Area";
+  const [area, setArea] = useState(areaRestringida ? user.area : ""),
+    [analyst, setAnalyst] = useState(""),
+    [menu, setMenu] = useState(false),
+    [message, setMessage] = useState(""),
+    [manual, setManual] = useState(""),
+    [busy, setBusy] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const writer = user.role !== "Auditor",
+    dispatcher = writer && user.role !== "Responsable_Area";
+  const sections = [
+    ["vencidos", "Vencidos"],
+    ["proximos_48h", "Vencen en 24–48 horas"],
+    ["sin_plazo_recientes", "Originales recientes sin plazo"],
+    ["rezago_historico", "Rezago histórico sin plazo"],
+  ];
+  async function run(fn: () => Promise<unknown>) {
+    if (busy) return;
     setBusy(true);
-    setError("");
-    setText("");
     setMessage("");
     try {
-      const result = await api<{
-        texto: string;
-        incluidos: number;
-        registrado: boolean;
-      }>("/alertas/recordatorio-express", {
-        method: "POST",
-        body: JSON.stringify({
-          area: area || undefined,
-          responsable: analyst || undefined,
-        }),
-      });
-      const copied = await safeCopyToClipboard(result.texto);
-      if (!copied) setText(result.texto);
-      setMessage(
-        (copied ? "Texto copiado. " : "Seleccione el texto para copiarlo. ") +
-          (result.registrado
-            ? "Seguimiento registrado en bitácora para " +
-              result.incluidos +
-              " oficio(s)."
-            : !result.incluidos
-              ? "Sin vencimientos en la selección."
-              : "Consulta de Auditor."),
-      );
-      if (result.registrado) onUpdate();
+      await fn();
+      onUpdate();
     } catch (e) {
-      setError(errorMessage(e));
+      setMessage(errorMessage(e));
     } finally {
       setBusy(false);
     }
   }
-  function card(r: AlertCard) {
-    const code = r.semaforo.codigo;
-    const canAssign =
-      editable && code !== "AZUL_ATENDIDO" && code !== "GRIS_INFORMATIVO";
-    const canPostpone =
-      editable &&
-      [
-        "ROJO_VENCIDO",
-        "SIN_PLAZO_CRITICO",
-        "AMBAR_CRITICO_48H",
-        "REZAGO_SIN_PLAZO",
-      ].includes(code);
-    return (
-      <article className="guard-card" key={r.id}>
-        <div className="card-title">
-          <b className="mono">{r.folio_ssg}</b>
-          <RiskTag value={r.nivel_riesgo} />
-          <span className="turn-chip">{r.area_asignada}</span>
-        </div>
-        <p className="guard-number mono">{r.numero_oficio}</p>
-        <p>{r.asunto}</p>
-        <div className="card-meta">
-          <Badge value={r.semaforo} />
-          <span>{r.responsables_detalle || r.area_asignada}</span>
-          {r.fecha_limite_respuesta && (
-            <span>Límite · {dateLabel(r.fecha_limite_respuesta)}</span>
-          )}
-        </div>
-        {tab === "brecha" && (
-          <small>
-            {[
-              r.falta_pdf_entrada && "Falta PDF de entrada",
-              r.falta_acuse_respuesta && "Falta acuse de respuesta",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </small>
-        )}
-        {r.ultimo_recordatorio_at && (
-          <small>
-            Último seguimiento · {dateLabel(r.ultimo_recordatorio_at)}
-          </small>
-        )}
-        <div className="card-actions">
-          <button
-            onClick={() => onOpen(r.id, "documento", r.falta_acuse_respuesta)}
-          >
-            Abrir expediente/PDF
-          </button>
-          {canAssign && (
-            <button onClick={() => onFollow({ kind: "plazo", record: r })}>
-              Asignar plazo
-            </button>
-          )}
-          {canPostpone && (
-            <button onClick={() => onFollow({ kind: "posponer", record: r })}>
-              Posponer 24h
-            </button>
-          )}
-          {editable && (
-            <button onClick={() => onOpen(r.id, "atencion")}>
-              Registrar atención
-            </button>
-          )}
-        </div>
-      </article>
+  async function reminder(mode: string) {
+    setMenu(false);
+    const options = {
+      method: "POST",
+      body: JSON.stringify({
+        area: area || null,
+        responsable: analyst || null,
+      }),
+    };
+    if (mode === "eml") {
+      await download(
+        "/alertas/outlook-recordatorio-eml",
+        "Recordatorio-" + (area || "SSG") + ".eml",
+        options,
+      );
+      return;
+    }
+    const r = await api<{
+      body_text: string;
+      mailto_url: string;
+      to: string[];
+      cc: string[];
+    }>("/alertas/recordatorio-express", options);
+    if (mode === "mailto") {
+      const link = outlookMailto(r.mailto_url, r.to, r.cc);
+      if (link) window.location.assign(link);
+      else {
+        setManual(r.body_text);
+        setMessage(
+          "La lista de destinatarios supera el límite de apertura rápida. Use el borrador Outlook para incluirla completa.",
+        );
+      }
+    } else if (await safeCopyToClipboard(r.body_text))
+      setMessage("Recordatorio copiado.");
+    else setManual(r.body_text);
+  }
+  function rows(records: AlertCard[], group: string) {
+    return records.length ? (
+      records.map((r) => {
+        const path = "/oficios/" + r.id;
+        const change = (suffix: string, body: object) =>
+          run(() =>
+            api(path + suffix, {
+              method: "POST",
+              body: JSON.stringify({ version: r.version, ...body }),
+            }),
+          );
+        return (
+          <article key={r.id} className={"due-card " + group}>
+            <div>
+              <small className="mono">
+                {r.folio_ssg} · {r.numero_oficio}
+              </small>
+              <strong>{formatReadableText(r.asunto)}</strong>
+              <small>
+                {assigned(r)} · {status(r)}
+              </small>
+            </div>
+            <div className="due-actions">
+              <button onClick={() => onOpen(r.id)}>Ver expediente</button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(() =>
+                    download(
+                      path + "/outlook-turno-eml",
+                      "Turno-" + r.folio_ssg + ".eml",
+                      { method: "POST" },
+                    ),
+                  )
+                }
+              >
+                Outlook (.eml)
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(() =>
+                    download(
+                      path + "/calendario-ics",
+                      "Vencimiento-" + r.folio_ssg + ".ics",
+                    ),
+                  )
+                }
+              >
+                Calendario (.ics)
+              </button>
+              {writer && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    change("/posponer-alerta", {
+                      motivo: "Seguimiento al siguiente día hábil",
+                    })
+                  }
+                >
+                  Posponer 24h
+                </button>
+              )}
+              {!r.fecha_limite_respuesta &&
+                writer &&
+                [
+                  ["24h", "HORAS_24"],
+                  ["3d", "DIAS_HABILES_3"],
+                  ["5d", "DIAS_HABILES_5"],
+                ].map(([l, t]) => (
+                  <button
+                    key={l}
+                    disabled={busy}
+                    onClick={() => change("/asignar-plazo", { plazo_tipo: t })}
+                  >
+                    {l}
+                  </button>
+                ))}
+              {!r.fecha_limite_respuesta && dispatcher && (
+                <button
+                  disabled={busy}
+                  onClick={() => change("/sin-seguimiento", { accion: "CC" })}
+                >
+                  Pasar a CC
+                </button>
+              )}
+              {group === "rezago_historico" && dispatcher && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    change("/sin-seguimiento", { accion: "ARCHIVAR" })
+                  }
+                >
+                  Archivar sin seguimiento
+                </button>
+              )}
+            </div>
+          </article>
+        );
+      })
+    ) : (
+      <p className="empty">Sin oficios en este grupo.</p>
     );
   }
   return (
-    <Modal title="Guardia del día" className="guard-drawer" onClose={onClose}>
-      <div className="guard-body">
-        <div className="guard-tabs">
-          {[
-            ["urgentes", "Urgentes", data?.total_urgentes_campana],
-            [
-              "rezago",
-              "Rezago silencioso",
-              data?.alertas_activas.filter(
-                (r) => r.semaforo.codigo === "REZAGO_SIN_PLAZO",
-              ).length,
-            ],
-            ["brecha", "Brecha documental", data?.brechas.length],
-          ].map(([key, title, count]) => (
-            <button
-              key={key}
-              aria-pressed={tab === key}
-              onClick={() => {
-                setTab(String(key));
-                setLimit(25);
-              }}
-            >
-              {title}
-              <b className="mono">{count ?? "–"}</b>
-            </button>
-          ))}
-        </div>
-        <div className="guard-filters">
-          <label>
-            Área
-            <select
-              value={area}
-              disabled={user.role === "Responsable_Area"}
-              onChange={(e) => {
-                setArea(e.target.value);
-                setLimit(25);
-              }}
-            >
-              <option value="">Todas las áreas</option>
-              {Object.keys(data?.agrupado_por_area || {}).map((k) => (
-                <option key={k}>{k}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Analista
-            <input
-              placeholder="Nombre del responsable"
-              value={analyst}
-              onChange={(e) => {
-                setAnalyst(e.target.value);
-                setLimit(25);
-              }}
-            />
-          </label>
-          <button
-            className="button primary"
-            disabled={busy || !data}
-            onClick={copy}
+    <section className="scroll-page">
+      <div className="page-title">
+        <h1>Por vencer</h1>
+      </div>
+      <div className="page-tools">
+        <label>
+          Área
+          <select
+            aria-label="Área"
+            disabled={areaRestringida}
+            value={area}
+            onChange={(e) => setArea(e.target.value)}
           >
-            Copiar recordatorio
-          </button>
-        </div>
-        {message && (
-          <p className="inline-status" role="status">
-            {message}
-          </p>
-        )}
-        {error && (
-          <p className="error-box" role="alert">
-            {error}
-          </p>
-        )}
-        {text && (
-          <label className="manual-copy">
-            Texto del recordatorio
-            <textarea
-              readOnly
-              value={text}
-              onFocus={(e) => e.target.select()}
-            />
-          </label>
-        )}
-        <div className="guard-list">
-          {items.slice(0, limit).map(card)}
-          {!items.length && (
-            <p className="empty-message">
-              {data ? "Sin alertas para esta selección." : "Cargando alertas…"}
-            </p>
-          )}
-          {items.length > limit && (
-            <button
-              className="button secondary"
-              onClick={() => setLimit((v) => v + 25)}
-            >
-              Mostrar más ({items.length - limit})
-            </button>
+            <option value="">Todas</option>
+            {["SSG", "GAI", "GSA", "DRM", "SA"].map((a) => (
+              <option key={a}>{a}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Analista
+          <input value={analyst} onChange={(e) => setAnalyst(e.target.value)} />
+        </label>
+        <div className="menu-wrap">
+          <button onClick={() => setMenu(!menu)}>Recordatorio Outlook</button>
+          {menu && (
+            <div className="popover">
+              {[
+                ["eml", "Borrador Outlook .eml"],
+                ["mailto", "Abrir rápido mailto:"],
+                ["copy", "Copiar para Teams/WhatsApp"],
+              ].map(([k, l]) => (
+                <button
+                  key={k}
+                  disabled={busy}
+                  onClick={() => run(() => reminder(k))}
+                >
+                  {l}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       </div>
-    </Modal>
+      {message && <p role="status">{message}</p>}
+      {manual && (
+        <label>
+          Texto del recordatorio
+          <textarea
+            readOnly
+            value={manual}
+            onFocus={(e) => e.target.select()}
+          />
+        </label>
+      )}
+      {!data ? (
+        <p>Cargando…</p>
+      ) : (
+        sections.map(([key, label]) => {
+          const records = (data.grupos?.[key] || []).filter(
+            (r) =>
+              (!area || area === r.area_asignada) &&
+              (!analyst ||
+                r.responsables_detalle
+                  .toLocaleLowerCase()
+                  .includes(analyst.toLocaleLowerCase())),
+          );
+          return key === "rezago_historico" ? (
+            <details
+              className="historical"
+              key={key}
+              onToggle={(e) => setHistoryOpen(e.currentTarget.open)}
+            >
+              <summary>
+                {label} ({records.length})
+              </summary>
+              {historyOpen && rows(records, key)}
+            </details>
+          ) : (
+            <section key={key}>
+              <h2>
+                {label} <small>{records.length}</small>
+              </h2>
+              {rows(records, key)}
+            </section>
+          );
+        })
+      )}
+    </section>
   );
 }

@@ -12,7 +12,7 @@ export function Settings({
   onChange: () => void;
 }) {
   const [days, setDays] = useState<Holiday[]>([]);
-  const [limit, setLimit] = useState(10);
+  const [limit, setLimit] = useState(15);
   const [selected, setSelected] = useState<Holiday | null>(null);
   const [rev, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -22,13 +22,13 @@ export function Settings({
     const c = new AbortController();
     Promise.all([
       api<Holiday[]>("/config/dias-inhabiles", { signal: c.signal }),
-      api<{ dias_rezago_sin_plazo: number }>("/config/alertas", {
+      api<{ dias_ventana_sin_plazo_reciente: number }>("/config/alertas", {
         signal: c.signal,
       }),
     ])
       .then(([d, a]) => {
         setDays(d);
-        setLimit(a.dias_rezago_sin_plazo);
+        setLimit(a.dias_ventana_sin_plazo_reciente);
       })
       .catch((e) => {
         if (!c.signal.aborted) setError(errorMessage(e));
@@ -73,7 +73,7 @@ export function Settings({
           </p>
         )}
         {message && <p role="status">{message}</p>}
-        <h3>Rezago silencioso</h3>
+        <h3>Originales recientes sin plazo</h3>
         <form
           className="threshold"
           onSubmit={(e) => {
@@ -81,7 +81,9 @@ export function Settings({
             void change(() =>
               api("/config/alertas", {
                 method: "PATCH",
-                body: JSON.stringify({ dias_rezago_sin_plazo: limit }),
+                body: JSON.stringify({
+                  dias_ventana_sin_plazo_reciente: limit,
+                }),
               }),
             );
           }}
@@ -98,7 +100,7 @@ export function Settings({
             />
           </label>
           <button className="button secondary" disabled={busy}>
-            Guardar umbral
+            Guardar ventana
           </button>
         </form>
         <h3>Calendario de días inhábiles</h3>

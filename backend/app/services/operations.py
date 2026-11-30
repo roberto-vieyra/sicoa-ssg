@@ -20,6 +20,11 @@ def serialize(record, reference, calendar=None):
         calendar = calendar or (load_calendar(db) if db is not None else BusinessCalendar())
         result["semaforo"] = semaphore(record, reference, calendar)
         result.update(document_flags(record))
+        result["nivel_riesgo_efectivo"] = (
+            "ESTANDAR"
+            if record.naturaleza == "CC" and not record.requiere_respuesta
+            else record.nivel_riesgo
+        )
         result.pop("documento_entrada_ruta", None)
         result.pop("acuse_respuesta_ruta", None)
     return result
